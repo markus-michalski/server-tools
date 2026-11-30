@@ -493,6 +493,32 @@ teardown() {
     assert_failure
 }
 
+@test "require_root_controlled_path rejects a link target with a newline" {
+    mkdir "${TEST_TMPDIR}/a"
+    ln -s "${TEST_TMPDIR}/a"$'\n'"/hidden" "${TEST_TMPDIR}/link" 2>/dev/null || skip "filesystem has no symlink support"
+    [[ -L "${TEST_TMPDIR}/link" ]] || skip "filesystem has no symlink support"
+    path_owner_uid() { echo 0; }
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "${TEST_TMPDIR}/link"
+    assert_failure
+    assert_output --partial "control characters"
+}
+
+@test "require_root_controlled_path gives up on a link cycle" {
+    ln -s "${TEST_TMPDIR}/second" "${TEST_TMPDIR}/first" 2>/dev/null || skip "filesystem has no symlink support"
+    ln -s "${TEST_TMPDIR}/first" "${TEST_TMPDIR}/second" 2>/dev/null || skip "filesystem has no symlink support"
+    [[ -L "${TEST_TMPDIR}/first" ]] || skip "filesystem has no symlink support"
+    # Stops pretending to be root after 50 links, so a missing limit cannot hang
+    path_owner_uid() {
+        echo "$1" >>"${TEST_TMPDIR}/links"
+        if [[ $(wc -l <"${TEST_TMPDIR}/links") -gt 50 ]]; then echo 1001; else echo 0; fi
+    }
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "${TEST_TMPDIR}/first"
+    assert_failure
+    [[ $(wc -l <"${TEST_TMPDIR}/links") -le 16 ]]
+}
+
 @test "require_root_controlled_path rejects a symlink not owned by root, even with a trailing slash" {
     mkdir "${TEST_TMPDIR}/target"
     ln -s "${TEST_TMPDIR}/target" "${TEST_TMPDIR}/link"

@@ -89,9 +89,15 @@ test_vhost_create() {
     assert_stat "${dir}/logs" "root:root 755"
     assert_stat "${dir}/html" "www-data:www-data 755"
     assert_stat "${dir}/html/index.php" "www-data:www-data 644"
-    local page
-    page=$(curl -fsS -H "Host: ${NEW}" http://127.0.0.1/)
-    grep -q "<h1>Welcome to ${NEW}</h1>" <<<"$page" || fail "PHP does not render the welcome page"
+    # The reload is asynchronous: the default site may still answer at first
+    local page="" attempt
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        page=$(curl -fsS -H "Host: ${NEW}" http://127.0.0.1/) || page=""
+        ! grep -q "<h1>Welcome to ${NEW}</h1>" <<<"$page" || break
+        sleep 1
+    done
+    grep -q "<h1>Welcome to ${NEW}</h1>" <<<"$page" \
+        || fail "PHP does not render the welcome page (${attempt} attempts)"
 
     step "replacing a vhost needs --force and keeps the site"
     echo '<?php echo "app";' >"${dir}/html/index.php"

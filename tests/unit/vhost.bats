@@ -426,7 +426,8 @@ create_proxy_vhost() {
 @test "create_vhost proxy mode stops when the logrotate config cannot be written" {
     setup_web_root
     stub_webserver
-    safe_write_file() { return 1; }
+    # Only the logrotate write fails; the vhost config could be written
+    safe_write_file() { [[ "$1" != "${_LOGROTATE_DIR}/"* ]]; }
     run create_proxy_vhost
     assert_failure
     assert_not_exists "${TEST_TMPDIR}/webserver.log"
@@ -666,7 +667,8 @@ create_proxy_vhost() {
 @test "create_vhost stops when the logrotate config cannot be written" {
     setup_web_root
     stub_webserver
-    safe_write_file() { return 1; }
+    # Only the logrotate write fails; the vhost config could be written
+    safe_write_file() { [[ "$1" != "${_LOGROTATE_DIR}/"* ]]; }
     run create_php_vhost
     assert_failure
     assert_not_exists "${TEST_TMPDIR}/webserver.log"
@@ -857,12 +859,35 @@ create_proxy_vhost() {
     assert_failure
 }
 
-@test "harden_domain_dirs fails when the owner cannot be changed" {
+@test "harden_domain_dirs stops when the owner of the domain directory cannot be changed" {
     setup_web_root
     mkdir -p "${_WEB_ROOT}/example.com/logs"
-    chown() { return 1; }
+    chown() {
+        echo "chown $*" >>"${TEST_TMPDIR}/chown.log"
+        [[ "${*: -1}" != "${_WEB_ROOT}/example.com" ]]
+    }
     run harden_domain_dirs "example.com"
     assert_failure
+    run grep -F "logs" "${TEST_TMPDIR}/chown.log"
+    assert_failure
+}
+
+@test "harden_domain_dirs fails when the owner of the logs directory cannot be changed" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    chown() { [[ "${*: -1}" != "${_WEB_ROOT}/example.com/logs" ]]; }
+    run harden_domain_dirs "example.com"
+    assert_failure
+}
+
+@test "harden_domain_dirs fails when the logrotate config cannot be rewritten" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    echo "old config" >"${_LOGROTATE_DIR}/vhost-example.com"
+    safe_write_file() { return 1; }
+    run harden_domain_dirs "example.com"
+    assert_failure
+    refute_output --partial "are hardened"
 }
 
 @test "harden_domain_dirs does not create a logrotate config that did not exist" {

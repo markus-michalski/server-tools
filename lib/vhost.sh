@@ -316,6 +316,7 @@ create_vhost() {
     local backend_url="${7:-}"
     local websocket="${8:-false}"
     local preserve_host="${9:-$ST_PROXY_PRESERVE_HOST}"
+    local force="${10:-false}"
 
     # Validate inputs
     validate_input "$domain" "domain" || return 1
@@ -346,10 +347,16 @@ create_vhost() {
         fi
     fi
 
-    # Check for existing vhost
+    # Check for existing vhost. --yes alone must not replace a configuration.
     if _ws_dispatch vhost_exists "$domain"; then
         log_warn "Virtual host for '$domain' already exists"
-        confirm "Overwrite existing configuration?" || return 1
+        if [[ "$force" != "true" ]]; then
+            if [[ "${ST_AUTO_CONFIRM:-}" == "true" ]]; then
+                log_error "Not overwriting the existing configuration. Use --force to replace it."
+                return 1
+            fi
+            confirm "Overwrite existing configuration?" || return 1
+        fi
     fi
 
     # Proxy mode: no DocumentRoot needed, only logs directory

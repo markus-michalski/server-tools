@@ -275,6 +275,7 @@ cli_vhost() {
         create)
             local domain="" php="" aliases="" docroot="" vhost_type="php"
             local backend="" websocket="false" preserve_host="$ST_PROXY_PRESERVE_HOST"
+            local no_welcome="false" force="false"
             while [[ $# -gt 0 ]]; do
                 case "$1" in
                     --domain)
@@ -309,14 +310,22 @@ cli_vhost() {
                         preserve_host="$2"
                         shift 2
                         ;;
+                    --no-welcome)
+                        no_welcome="true"
+                        shift
+                        ;;
+                    --force)
+                        force="true"
+                        shift
+                        ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$domain" ]] && cli_usage "vhost create" "--domain <domain> [--type php|proxy] [--php <version>] [--backend <url>] [--websocket] [--preserve-host on|off]"
+            [[ -z "$domain" ]] && cli_usage "vhost create" "--domain <domain> [--type php|proxy] [--php <version>] [--backend <url>] [--websocket] [--preserve-host on|off] [--no-welcome] [--force]"
             if [[ "$vhost_type" != "php" ]] && [[ "$vhost_type" != "proxy" ]]; then
                 die "Invalid vhost type: $vhost_type (must be php or proxy)"
             fi
-            create_vhost "$domain" "$aliases" "${php:-$ST_DEFAULT_PHP_VERSION}" "$docroot" "false" "$vhost_type" "$backend" "$websocket" "$preserve_host"
+            create_vhost "$domain" "$aliases" "${php:-$ST_DEFAULT_PHP_VERSION}" "$docroot" "$no_welcome" "$vhost_type" "$backend" "$websocket" "$preserve_host" "$force"
             ;;
         harden)
             local domain="" all="false"
@@ -458,6 +467,8 @@ Create options:
   --preserve-host on|off    ProxyPreserveHost (default: on)
   --aliases <aliases>       Space-separated server aliases
   --docroot <path>          Custom DocumentRoot (for type=php)
+  --no-welcome              Do not create a welcome page
+  --force                   Replace an existing vhost configuration without asking
 
 Audit options:
   --domain <domain>         Audit a single vhost (default: audit all vhosts)

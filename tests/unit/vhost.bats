@@ -402,7 +402,39 @@ create_proxy_vhost() {
     assert_failure
 }
 
-# --- creating a vhost ---
+# --- overwriting an existing vhost ---
+
+@test "create_vhost does not overwrite an existing vhost with --yes alone" {
+    setup_web_root
+    stub_webserver
+    export ST_AUTO_CONFIRM=true
+    echo "custom config" >"${ST_APACHE_SITES_AVAILABLE}/app.example.com.conf"
+    run create_proxy_vhost
+    assert_failure
+    assert_output --partial "--force"
+    run cat "${ST_APACHE_SITES_AVAILABLE}/app.example.com.conf"
+    assert_output "custom config"
+}
+
+@test "create_vhost overwrites an existing vhost with force" {
+    setup_web_root
+    stub_webserver
+    export ST_AUTO_CONFIRM=true
+    echo "custom config" >"${ST_APACHE_SITES_AVAILABLE}/app.example.com.conf"
+    run create_proxy_vhost "true"
+    assert_success
+    assert_file_contains "${ST_APACHE_SITES_AVAILABLE}/app.example.com.conf" "ProxyPass"
+}
+
+@test "create_vhost keeps an existing vhost when the prompt is declined" {
+    setup_web_root
+    stub_webserver
+    echo "custom config" >"${ST_APACHE_SITES_AVAILABLE}/app.example.com.conf"
+    run create_proxy_vhost <<<"n"
+    assert_failure
+    run cat "${ST_APACHE_SITES_AVAILABLE}/app.example.com.conf"
+    assert_output "custom config"
+}
 
 @test "create_vhost writes nothing when the domain directory is not safe" {
     setup_web_root

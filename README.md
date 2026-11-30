@@ -171,7 +171,8 @@ Then add a menu entry - done.
 `vhost create` refuses to work in a domain directory that other accounts can
 modify. It only initialises a DocumentRoot (welcome page, `www-data` ownership)
 if that directory is empty and controlled by root; existing content is never
-touched.
+touched. Replacing an existing vhost non-interactively requires `--force`,
+`--yes` is not enough. Use `--no-welcome` to skip the welcome page.
 
 `vhost harden --domain <domain>` or `vhost harden --all` brings existing domains
 to this layout and rewrites their logrotate configuration. It fails and lists the

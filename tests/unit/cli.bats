@@ -385,6 +385,24 @@ teardown() {
     assert_output "VHOST: domain=example.com aliases=www.example.com php=8.3"
 }
 
+@test "cli_vhost create passes --force and --no-welcome" {
+    create_vhost() { echo "VHOST: domain=$1 no_welcome=$5 force=${10}"; }
+    export -f create_vhost
+
+    run cli_vhost create --domain example.com --force --no-welcome
+    assert_success
+    assert_output "VHOST: domain=example.com no_welcome=true force=true"
+}
+
+@test "cli_vhost create defaults to welcome page and no force" {
+    create_vhost() { echo "VHOST: no_welcome=$5 force=${10}"; }
+    export -f create_vhost
+
+    run cli_vhost create --domain example.com
+    assert_success
+    assert_output "VHOST: no_welcome=false force=false"
+}
+
 @test "cli_vhost harden routes a single domain" {
     harden_domain_dirs() { echo "HARDEN: $1"; }
     export -f harden_domain_dirs

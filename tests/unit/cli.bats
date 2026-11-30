@@ -385,6 +385,79 @@ teardown() {
     assert_output "VHOST: domain=example.com aliases=www.example.com php=8.3"
 }
 
+@test "cli_vhost create passes --force and --no-welcome" {
+    create_vhost() { echo "VHOST: domain=$1 no_welcome=$5 force=${10}"; }
+    export -f create_vhost
+
+    run cli_vhost create --domain example.com --force --no-welcome
+    assert_success
+    assert_output "VHOST: domain=example.com no_welcome=true force=true"
+}
+
+@test "cli_vhost create defaults to welcome page and no force" {
+    create_vhost() { echo "VHOST: no_welcome=$5 force=${10}"; }
+    export -f create_vhost
+
+    run cli_vhost create --domain example.com
+    assert_success
+    assert_output "VHOST: no_welcome=false force=false"
+}
+
+@test "cli_vhost harden routes a single domain" {
+    harden_domain_dirs() { echo "HARDEN: $1"; }
+    export -f harden_domain_dirs
+
+    run cli_vhost harden --domain example.com
+    assert_success
+    assert_output "HARDEN: example.com"
+}
+
+@test "cli_vhost harden --all routes to all domains" {
+    harden_all_domains() { echo "HARDEN ALL"; }
+    export -f harden_all_domains
+
+    run cli_vhost harden --all
+    assert_success
+    assert_output "HARDEN ALL"
+}
+
+@test "cli_vhost harden requires --domain or --all" {
+    run cli_vhost harden
+    assert_failure
+    assert_output --partial "Usage: server-tools vhost harden"
+}
+
+@test "cli_vhost harden refuses --all together with --domain" {
+    harden_all_domains() { echo "HARDEN ALL"; }
+    harden_domain_dirs() { echo "HARDEN: $1"; }
+    export -f harden_all_domains harden_domain_dirs
+
+    run cli_vhost harden --all --domain example.com
+    assert_failure
+    assert_output --partial "Usage: server-tools vhost harden"
+    refute_output --partial "HARDEN"
+}
+
+@test "cli_vhost harden passes --dry-run on" {
+    harden_domain_dirs() { echo "HARDEN: $1 dry=$2"; }
+    harden_all_domains() { echo "HARDEN ALL dry=$1"; }
+    export -f harden_domain_dirs harden_all_domains
+
+    run cli_vhost harden --domain example.com --dry-run
+    assert_output "HARDEN: example.com dry=true"
+    run cli_vhost harden --all --dry-run
+    assert_output "HARDEN ALL dry=true"
+}
+
+@test "cli_vhost harden rejects unknown options instead of changing anything" {
+    harden_all_domains() { echo "HARDEN ALL"; }
+    export -f harden_all_domains
+
+    run cli_vhost harden --all --dryrun
+    assert_failure
+    refute_output --partial "HARDEN ALL"
+}
+
 @test "cli_vhost redirect routes with parsed args" {
     create_redirect() { echo "REDIRECT: from=$1 to=$2 code=$3"; }
     export -f create_redirect

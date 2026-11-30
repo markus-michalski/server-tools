@@ -51,6 +51,15 @@ git checkout "$(git tag -l 'v*' | sort -V | tail -1)"
 sudo ./bin/server-tools install
 ```
 
+After updating from 2.5.x or older, bring the directories of existing domains to
+the current layout once (see [Domain Directories](#domain-directories)). The
+installer reminds you if this is still open:
+
+```bash
+sudo server-tools vhost harden --all --dry-run   # report only
+sudo server-tools vhost harden --all
+```
+
 ### Uninstalling
 
 ```bash
@@ -151,6 +160,48 @@ create_db_for_user() {
 ```
 
 Then add a menu entry - done.
+
+## Domain Directories
+
+| Path | Owner | Notes |
+|---|---|---|
+| `/var/www/` | root | Not writable by any other account |
+| `/var/www/<domain>/` | root | Not writable by any other account |
+| `/var/www/<domain>/logs/` | root | Not writable by the webserver user; log files belong to `root:adm` |
+| `/var/www/<domain>/html/` | `www-data` or the domain user | Website files |
+
+`/var/www` (or a directory above it) may be a symlink if root owns the link and
+every directory it leads through is controlled by root.
+
+`vhost create` and `user create` refuse to work in a directory that other
+accounts can modify. `vhost create` only initialises a DocumentRoot (welcome
+page, `www-data` ownership) if that directory is empty and controlled by root;
+existing content is never touched. Replacing an existing vhost without answering
+the prompt requires `--force`, `--yes` is not enough; the old configuration is
+backed up first. Use `--no-welcome` to skip the welcome page.
+
+`vhost harden --domain <domain>` or `vhost harden --all` (also in the menu)
+brings existing domains to this layout:
+
+- The domain and logs directories get owner `root` and lose group and other write
+  access. Groups are kept. A deploy user who owns a domain directory loses that
+  owner access; you are asked before this happens.
+- Existing log files become `root:adm` with mode `640` (`vhost create` does the
+  same for a domain it is run on).
+- The domain's logrotate configuration is rewritten.
+- It fails and lists unexpected entries in a logs directory (anything but plain
+  files, and directories only root can modify). Inspect and remove them before
+  the webserver reloads.
+
+`--all` covers domains with a vhost or logrotate configuration and skips other
+directories. `--dry-run` only reports.
+
+Applications can no longer create files in `logs/` or change them; point
+application logs to a directory of their own. Nginx is an exception for existing
+files: when it reopens its logs (for example during the system's own log
+rotation), it assigns them to its worker user. The directory stays root's.
+Programs that read domain logs through the `www-data` group need membership in
+`adm` instead.
 
 ## Database Credentials
 

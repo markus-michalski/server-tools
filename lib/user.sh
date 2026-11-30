@@ -32,7 +32,7 @@ get_user_domain() {
     local home
     home=$(getent passwd "$username" | cut -d: -f6)
 
-    if [[ "$home" == /var/www/* ]]; then
+    if [[ "$home" == "${_WEB_ROOT}/"* ]]; then
         basename "$home"
     else
         return 1
@@ -43,7 +43,7 @@ get_user_domain() {
 # Scans passwd for users with home=/var/www/{domain} and UID >= 1000
 get_domain_user() {
     local domain="$1"
-    local target_home="/var/www/${domain}"
+    local target_home="${_WEB_ROOT}/${domain}"
     local result
     result=$(getent passwd | awk -F: -v home="$target_home" '$6 == home && $3 >= 1000 { print $1; exit }')
     if [[ -n "$result" ]]; then
@@ -57,9 +57,9 @@ get_domain_user() {
 # Sets: _USER_HOME, _USER_HTML_DIR, _USER_LOGS_DIR
 resolve_domain_paths() {
     local domain="$1"
-    _USER_HOME="/var/www/${domain}"
-    _USER_HTML_DIR="/var/www/${domain}/html"
-    _USER_LOGS_DIR="/var/www/${domain}/logs"
+    _USER_HOME="${_WEB_ROOT}/${domain}"
+    _USER_HTML_DIR="${_USER_HOME}/html"
+    _USER_LOGS_DIR="${_USER_HOME}/logs"
 
     if [[ ! -d "$_USER_HOME" ]]; then
         log_error "Domain directory does not exist: $_USER_HOME"
@@ -80,9 +80,9 @@ check_acl_support() {
         return 1
     fi
 
-    # Read-only probe: check if getfacl works on /var/www
-    if [[ -d /var/www ]]; then
-        if ! getfacl /var/www >/dev/null 2>&1; then
+    # Read-only probe: check if getfacl works on the web root
+    if [[ -d "$_WEB_ROOT" ]]; then
+        if ! getfacl "$_WEB_ROOT" >/dev/null 2>&1; then
             log_error "Filesystem does not support ACLs. Mount with 'acl' option or use ext4/xfs."
             return 1
         fi
@@ -91,7 +91,7 @@ check_acl_support() {
 
 # Apply ACL rules for a user-domain binding
 # html/: user owns, www-data gets ACL rwX
-# logs/: www-data owns, user gets ACL rX (read-only)
+# logs/: root owns, user gets ACL rX (read-only)
 apply_acl_rules() {
     local username="$1"
     local html_dir="$2"
@@ -113,7 +113,7 @@ apply_acl_rules() {
         return 1
     }
 
-    # logs/: keep www-data ownership, grant user read-only ACL
+    # logs/: keep ownership, grant user read-only ACL
     setfacl -R -m "u:${username}:rX" "$logs_dir" || {
         log_error "setfacl failed for $logs_dir"
         return 1
@@ -145,17 +145,45 @@ remove_acl_rules() {
     log_debug "ACLs removed"
 }
 
-# Create .ssh directory with correct permissions
+# Create .ssh directory with correct permissions. The user owns the directory
+# afterwards, so everything inside it is handled with the user's privileges.
 create_ssh_dir() {
     local username="$1"
     local home_dir="$2"
     local ssh_dir="${home_dir}/.ssh"
 
-    mkdir -p "$ssh_dir"
-    touch "${ssh_dir}/authorized_keys"
-    chmod 700 "$ssh_dir"
-    chmod 600 "${ssh_dir}/authorized_keys"
-    chown -Rh "${username}:${username}" "$ssh_dir"
+    require_root_controlled_path "$home_dir" || return 1
+    if [[ -L "$ssh_dir" ]]; then
+        log_error "SSH directory is a symlink (rejected for security): $ssh_dir"
+        return 1
+    fi
+
+    local keys="${ssh_dir}/authorized_keys"
+    if [[ -e "$ssh_dir" ]]; then
+        local owner uid
+        owner=$(path_owner_uid "$ssh_dir") || return 1
+        uid=$(id -u "$username") || return 1
+        if [[ "$owner" != "0" && "$owner" != "$uid" ]]; then
+            log_error "SSH directory belongs to another account, inspect it first: $ssh_dir"
+            return 1
+        fi
+    fi
+
+    # A key file in a directory only root can modify was put there by root
+    if is_root_controlled_dir "$ssh_dir" && [[ -f "$keys" && ! -L "$keys" && "$(stat -c %h "$keys")" == "1" ]]; then
+        chown -h "${username}:${username}" "$keys" || return 1
+    fi
+
+    mkdir -p "$ssh_dir" || return 1
+    chown -h "${username}:${username}" "$ssh_dir" || return 1
+    chmod 700 "$ssh_dir" || return 1
+    local rc=0
+    # shellcheck disable=SC2016 # $1 expands in the inner shell
+    run_as_user "$username" sh -c 'umask 077; [ -e "$1" ] || [ -L "$1" ] || : >"$1"; [ ! -L "$1" ] && [ -f "$1" ] && chmod 600 "$1"' sh "$keys" || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        log_error "Failed to set up $keys ($(describe_run_failure "$rc")). It must be a regular file owned by $username."
+        return 1
+    fi
 }
 
 # Generate formatted info for a domain user (output-only, no mutations)
@@ -217,6 +245,18 @@ create_domain_user() {
     # Check domain directory exists
     resolve_domain_paths "$domain" || return 1
 
+    # What root changes below must be out of reach of other accounts (fail fast)
+    if [[ -L "$_USER_HTML_DIR" || -L "$_USER_LOGS_DIR" ]]; then
+        log_error "html and logs must be real directories, not symlinks: $_USER_HOME"
+        return 1
+    fi
+    require_root_controlled_path "$_WEB_ROOT" || return 1
+    if ! require_root_controlled_path "$_USER_HOME" \
+        || { [[ -d "$_USER_LOGS_DIR" ]] && ! { require_root_controlled_path "$_USER_LOGS_DIR" && check_log_entries "$_USER_LOGS_DIR"; }; }; then
+        log_error "To repair an existing domain run: server-tools vhost harden --domain $domain"
+        return 1
+    fi
+
     # Check ACL support before making any changes (fail fast)
     check_acl_support || return 1
 
@@ -257,7 +297,7 @@ create_domain_user() {
 
     # Phase 1: Create Linux user (no home dir creation, it already exists)
     if ! useradd \
-        --home-dir "/var/www/${domain}" \
+        --home-dir "$_USER_HOME" \
         --no-create-home \
         --shell "$ST_USER_DEFAULT_SHELL" \
         --comment "server-tools domain user for ${domain}" \
@@ -268,11 +308,11 @@ create_domain_user() {
 
     # Phase 2: Create .ssh directory
     local ssh_preexisted=false
-    [[ -d "/var/www/${domain}/.ssh" ]] && ssh_preexisted=true
+    [[ -d "${_USER_HOME}/.ssh" ]] && ssh_preexisted=true
 
-    if ! create_ssh_dir "$username" "/var/www/${domain}"; then
+    if ! create_ssh_dir "$username" "$_USER_HOME"; then
         log_error ".ssh setup failed, rolling back user..."
-        [[ "$ssh_preexisted" == "false" ]] && rm -rf "/var/www/${domain}/.ssh"
+        [[ "$ssh_preexisted" == "false" ]] && rm -rf "${_USER_HOME}/.ssh"
         userdel "$username" 2>/dev/null
         return 1
     fi
@@ -280,7 +320,7 @@ create_domain_user() {
     # Phase 3: Apply ACLs
     if ! apply_acl_rules "$username" "$_USER_HTML_DIR" "$_USER_LOGS_DIR"; then
         log_error "ACL setup failed, rolling back..."
-        [[ "$ssh_preexisted" == "false" ]] && rm -rf "/var/www/${domain}/.ssh"
+        [[ "$ssh_preexisted" == "false" ]] && rm -rf "${_USER_HOME}/.ssh"
         userdel "$username" 2>/dev/null
         return 1
     fi
@@ -290,7 +330,7 @@ create_domain_user() {
     echo ""
     echo "  Username:  $username"
     echo "  Domain:    $domain"
-    echo "  Home:      /var/www/${domain}"
+    echo "  Home:      $_USER_HOME"
     echo "  Shell:     $ST_USER_DEFAULT_SHELL"
     echo ""
     echo "  Next steps:"
@@ -311,14 +351,14 @@ delete_domain_user() {
 
     local domain
     domain=$(get_user_domain "$username") || {
-        log_error "User '$username' is not a domain user (home not under /var/www/)"
+        log_error "User '$username' is not a domain user (home not under ${_WEB_ROOT}/)"
         return 1
     }
 
     resolve_domain_paths "$domain" || return 1
 
     echo "WARNING: This will delete user '$username' and restore '$domain' to www-data ownership."
-    echo "  Files in /var/www/${domain}/html/ will NOT be deleted, only re-owned."
+    echo "  Files in ${_USER_HTML_DIR}/ will NOT be deleted, only re-owned."
     confirm "Delete user '$username'?" || {
         echo "Aborted."
         return 1
@@ -330,7 +370,7 @@ delete_domain_user() {
     remove_acl_rules "$username" "$_USER_HTML_DIR" "$_USER_LOGS_DIR"
 
     # 2. Remove .ssh directory
-    rm -rf "/var/www/${domain}/.ssh"
+    rm -rf "${_USER_HOME:?}/.ssh"
 
     # 3. Kill running processes (SIGTERM first, then SIGKILL)
     pkill -u "$username" 2>/dev/null || true
@@ -359,7 +399,7 @@ list_domain_users() {
     printf "  %-20s %-30s %s\n" "--------" "------" "-----"
 
     while IFS=: read -r username _ uid _ _ home shell; do
-        if [[ "$home" == /var/www/* ]] && [[ "$uid" -ge 1000 ]]; then
+        if [[ "$home" == "${_WEB_ROOT}/"* ]] && [[ "$uid" -ge 1000 ]]; then
             local domain
             domain=$(basename "$home")
             printf "  %-20s %-30s %s\n" "$username" "$domain" "$shell"
@@ -385,23 +425,37 @@ add_ssh_key() {
         return 1
     fi
 
+    if ! get_user_domain "$username" >/dev/null; then
+        log_error "User '$username' is not a domain user (home not under ${_WEB_ROOT}/)"
+        return 1
+    fi
+
     local home
     home=$(getent passwd "$username" | cut -d: -f6)
     local auth_keys="${home}/.ssh/authorized_keys"
 
     if [[ ! -f "$auth_keys" ]]; then
-        create_ssh_dir "$username" "$home"
+        create_ssh_dir "$username" "$home" || return 1
     fi
 
-    # Check for duplicate
-    if grep -qxF "$key" "$auth_keys" 2>/dev/null; then
+    # Runs as the user, who owns the directory. Exit status 3 reports a duplicate.
+    # A missing newline at the end of the file is added before the new key.
+    # shellcheck disable=SC2016 # $1 and $2 expand in the inner shell
+    local script='[ ! -L "$2" ] && [ -f "$2" ] || exit 4
+grep -qxF -e "$1" "$2" && exit 3
+if [ -s "$2" ] && [ -n "$(tail -c 1 "$2")" ]; then echo >>"$2" || exit 1; fi
+printf "%s\n" "$1" >>"$2" && chmod 600 "$2"'
+    local rc=0
+    run_as_user "$username" sh -c "$script" sh "$key" "$auth_keys" || rc=$?
+
+    if [[ $rc -eq 3 ]]; then
         log_warn "Key already exists in authorized_keys"
         return 0
     fi
-
-    printf '%s\n' "$key" >>"$auth_keys"
-    chmod 600 "$auth_keys"
-    chown "${username}:${username}" "$auth_keys"
+    if [[ $rc -ne 0 ]]; then
+        log_error "Failed to add SSH key to $auth_keys ($(describe_run_failure "$rc")). It must be a regular file owned by $username."
+        return 1
+    fi
 
     audit_log "INFO" "Added SSH key for user: $username"
     log_info "SSH key added for '$username'"

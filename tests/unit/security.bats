@@ -344,3 +344,240 @@ teardown() {
     assert_failure
     assert_output --partial "Invalid URL"
 }
+
+# =============================================================================
+# ROOT-CONTROLLED PATHS
+# =============================================================================
+
+@test "is_root_controlled_dir accepts a root-owned directory without group/other write" {
+    stat() { echo "0 755"; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_success
+}
+
+@test "is_root_controlled_dir accepts a root-owned setgid directory" {
+    stat() { echo "0 2755"; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_success
+}
+
+@test "is_root_controlled_dir rejects a directory owned by another user" {
+    stat() { echo "33 755"; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_failure
+}
+
+@test "is_root_controlled_dir rejects a group-writable directory" {
+    stat() { echo "0 775"; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_failure
+}
+
+@test "is_root_controlled_dir rejects a world-writable sticky directory" {
+    stat() { echo "0 1777"; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_failure
+}
+
+@test "is_root_controlled_dir rejects a regular file" {
+    stat() { echo "0 644"; }
+    touch "${TEST_TMPDIR}/file"
+    run is_root_controlled_dir "${TEST_TMPDIR}/file"
+    assert_failure
+}
+
+@test "is_root_controlled_dir rejects a symlink to a directory" {
+    stat() { echo "0 755"; }
+    mkdir "${TEST_TMPDIR}/target"
+    ln -s "${TEST_TMPDIR}/target" "${TEST_TMPDIR}/link"
+    [[ -L "${TEST_TMPDIR}/link" ]] || skip "filesystem has no symlink support"
+    run is_root_controlled_dir "${TEST_TMPDIR}/link"
+    assert_failure
+}
+
+@test "is_root_controlled_dir rejects a world-writable directory" {
+    stat() { echo "0 757"; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_failure
+}
+
+@test "is_root_controlled_dir fails when stat fails" {
+    stat() { return 1; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_failure
+}
+
+@test "is_root_controlled_dir accepts the real file system root" {
+    [[ "$(command stat -c %u /)" == "0" ]] || skip "/ is not owned by uid 0 here"
+    run is_root_controlled_dir "/"
+    assert_success
+}
+
+@test "is_root_controlled_dir rejects a real directory of an unprivileged user" {
+    [[ "$EUID" -ne 0 ]] || skip "needs an unprivileged test run"
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_failure
+}
+
+@test "require_root_controlled_path stops at the first missing component" {
+    is_root_controlled_dir() { echo "$1" >>"${TEST_TMPDIR}/checked"; }
+    mkdir "${TEST_TMPDIR}/base"
+    run require_root_controlled_path "${TEST_TMPDIR}/base/new/deeper"
+    assert_success
+    run tail -n1 "${TEST_TMPDIR}/checked"
+    assert_output "${TEST_TMPDIR}/base"
+    run head -n1 "${TEST_TMPDIR}/checked"
+    assert_output "/"
+}
+
+@test "require_root_controlled_path rejects a path with a newline" {
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "${TEST_TMPDIR}/a"$'\n'"/x"
+    assert_failure
+    assert_output --partial "control characters"
+}
+
+@test "require_root_controlled_path says how to repair a rejected directory" {
+    is_root_controlled_dir() { return 1; }
+    run require_root_controlled_path "$TEST_TMPDIR"
+    assert_failure
+    assert_output --partial "chmod go-w"
+}
+
+@test "path_owner_uid reports the owner of a link, not of its target" {
+    [[ "$EUID" -ne 0 ]] || skip "needs an unprivileged test run"
+    ln -s / "${TEST_TMPDIR}/link"
+    [[ -L "${TEST_TMPDIR}/link" ]] || skip "filesystem has no symlink support"
+    run path_owner_uid "${TEST_TMPDIR}/link"
+    assert_output "$EUID"
+}
+
+@test "require_root_controlled_path rejects a relative path" {
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "some/dir"
+    assert_failure
+    assert_output --partial "absolute"
+}
+
+@test "require_root_controlled_path rejects '..' components" {
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "${TEST_TMPDIR}/new/../other"
+    assert_failure
+}
+
+@test "require_root_controlled_path rejects '.' components" {
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "${TEST_TMPDIR}/./other"
+    assert_failure
+}
+
+@test "require_root_controlled_path follows a symlink owned by root and checks its target" {
+    mkdir -p "${TEST_TMPDIR}/target/sub"
+    ln -s "${TEST_TMPDIR}/target" "${TEST_TMPDIR}/link"
+    [[ -L "${TEST_TMPDIR}/link" ]] || skip "filesystem has no symlink support"
+    path_owner_uid() { echo 0; }
+    is_root_controlled_dir() { echo "$1" >>"${TEST_TMPDIR}/checked"; }
+    run require_root_controlled_path "${TEST_TMPDIR}/link/sub"
+    assert_success
+    run tail -n1 "${TEST_TMPDIR}/checked"
+    assert_output "${TEST_TMPDIR}/target/sub"
+}
+
+@test "require_root_controlled_path rejects a symlink target others control" {
+    mkdir "${TEST_TMPDIR}/target"
+    ln -s "../$(basename "$TEST_TMPDIR")/target" "${TEST_TMPDIR}/link"
+    [[ -L "${TEST_TMPDIR}/link" ]] || skip "filesystem has no symlink support"
+    path_owner_uid() { echo 0; }
+    is_root_controlled_dir() { [[ "$1" != */target ]]; }
+    run require_root_controlled_path "${TEST_TMPDIR}/link"
+    assert_failure
+}
+
+@test "require_root_controlled_path rejects a link target with a newline" {
+    mkdir "${TEST_TMPDIR}/a"
+    ln -s "${TEST_TMPDIR}/a"$'\n'"/hidden" "${TEST_TMPDIR}/link" 2>/dev/null || skip "filesystem has no symlink support"
+    [[ -L "${TEST_TMPDIR}/link" ]] || skip "filesystem has no symlink support"
+    path_owner_uid() { echo 0; }
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "${TEST_TMPDIR}/link"
+    assert_failure
+    assert_output --partial "control characters"
+}
+
+@test "require_root_controlled_path gives up on a link cycle" {
+    ln -s "${TEST_TMPDIR}/second" "${TEST_TMPDIR}/first" 2>/dev/null || skip "filesystem has no symlink support"
+    ln -s "${TEST_TMPDIR}/first" "${TEST_TMPDIR}/second" 2>/dev/null || skip "filesystem has no symlink support"
+    [[ -L "${TEST_TMPDIR}/first" ]] || skip "filesystem has no symlink support"
+    # Stops pretending to be root after 50 links, so a missing limit cannot hang
+    path_owner_uid() {
+        echo "$1" >>"${TEST_TMPDIR}/links"
+        if [[ $(wc -l <"${TEST_TMPDIR}/links") -gt 50 ]]; then echo 1001; else echo 0; fi
+    }
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "${TEST_TMPDIR}/first"
+    assert_failure
+    [[ $(wc -l <"${TEST_TMPDIR}/links") -le 16 ]]
+}
+
+@test "require_root_controlled_path rejects a symlink not owned by root, even with a trailing slash" {
+    mkdir "${TEST_TMPDIR}/target"
+    ln -s "${TEST_TMPDIR}/target" "${TEST_TMPDIR}/link"
+    [[ -L "${TEST_TMPDIR}/link" ]] || skip "filesystem has no symlink support"
+    path_owner_uid() { echo 1001; }
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "${TEST_TMPDIR}/link/"
+    assert_failure
+}
+
+@test "require_root_controlled_path fails if any ancestor is not root-controlled" {
+    is_root_controlled_dir() { [[ "$1" != "${TEST_TMPDIR}" ]]; }
+    mkdir -p "${TEST_TMPDIR}/base/child"
+    run require_root_controlled_path "${TEST_TMPDIR}/base/child"
+    assert_failure
+    assert_output --partial "${TEST_TMPDIR}"
+}
+
+@test "run_as_user runs in a new session, time-limited, with a clean environment" {
+    setsid() { echo "setsid $*" >"${TEST_TMPDIR}/call"; }
+    run run_as_user "dev1" chmod 600 /some/file
+    assert_success
+    run cat "${TEST_TMPDIR}/call"
+    assert_output "setsid --wait timeout --kill-after=5 30 runuser -u dev1 -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin chmod 600 /some/file"
+}
+
+@test "run_as_user gives the command no input, hides its output and passes the status on" {
+    setsid() {
+        cat >"${TEST_TMPDIR}/stdin"
+        echo "visible"
+        return 3
+    }
+    run run_as_user "dev1" true <<<"typed by the admin"
+    assert_equal "$status" 3
+    assert_output ""
+    run cat "${TEST_TMPDIR}/stdin"
+    assert_output ""
+}
+
+@test "run_as_user shows error output of a failed command only in debug mode" {
+    setsid() {
+        echo "permission denied" >&2
+        return 1
+    }
+    run run_as_user "dev1" true
+    assert_failure
+    assert_output ""
+
+    export ST_DEBUG=1
+    run run_as_user "dev1" true
+    assert_failure
+    assert_output --partial "permission denied"
+}
+
+@test "describe_run_failure names timeouts" {
+    run describe_run_failure 124
+    assert_output "timed out"
+    run describe_run_failure 137
+    assert_output "timed out"
+    run describe_run_failure 1
+    assert_output "exit status 1"
+}

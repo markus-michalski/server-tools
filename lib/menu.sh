@@ -239,11 +239,12 @@ vhost_menu() {
             "Create domain redirect (301/302)" \
             "Add www redirect" \
             "Force HTTPS redirect" \
+            "Harden domain directories" \
             "Back to main menu"
 
         case $MENU_CHOICE in
             1)
-                local domain aliases available_php php_version custom_docroot
+                local domain aliases available_php php_version custom_docroot welcome_choice no_welcome
                 read -r -p "Domain: " domain
                 read -r -p "Aliases (space-separated, empty for none): " aliases
                 available_php=$(detect_php_versions)
@@ -256,7 +257,10 @@ vhost_menu() {
                 read -r -p "PHP version [$ST_DEFAULT_PHP_VERSION]: " php_version
                 php_version=${php_version:-$ST_DEFAULT_PHP_VERSION}
                 read -r -p "Custom DocumentRoot (empty for default): " custom_docroot
-                create_vhost "$domain" "$aliases" "$php_version" "$custom_docroot" || true
+                read -r -p "Create welcome page in an empty DocumentRoot? (Y/n): " welcome_choice
+                no_welcome="false"
+                [[ "$welcome_choice" =~ ^[nN] ]] && no_welcome="true"
+                create_vhost "$domain" "$aliases" "$php_version" "$custom_docroot" "$no_welcome" || true
                 press_enter
                 ;;
             2)
@@ -330,6 +334,16 @@ vhost_menu() {
                 press_enter
                 ;;
             10)
+                local domain
+                read -r -p "Domain (empty for all managed domains): " domain
+                if [[ -n "$domain" ]]; then
+                    harden_domain_dirs "$domain" || true
+                else
+                    harden_all_domains || true
+                fi
+                press_enter
+                ;;
+            11)
                 submenu=false
                 ;;
             *)

@@ -26,6 +26,33 @@ _st_install_dir_looks_like_ours() {
     [[ -f "${dir}/core.sh" && -f "${dir}/install.sh" ]]
 }
 
+# Existing domains keep the directory layout of older versions until they are
+# hardened. Point to that step if any managed domain still needs it.
+warn_unhardened_domains() {
+    local config domain logs_dir foreign
+    local needed=false
+
+    for config in "$_LOGROTATE_DIR"/vhost-*; do
+        [[ -f "$config" ]] || continue
+        domain="${config##*/vhost-}"
+        logs_dir="${_WEB_ROOT}/${domain}/logs"
+        if grep -q "create 640 www-data www-data" "$config"; then
+            needed=true
+        elif [[ -d "$logs_dir" && "$(path_owner_uid "$logs_dir")" != "0" ]]; then
+            needed=true
+        elif [[ -d "$logs_dir" && "${ST_WEBSERVER:-apache}" != "nginx" ]]; then
+            # Not for Nginx: it gives its log files to the worker user again
+            # whenever it reopens them
+            foreign=$(find "$logs_dir" -maxdepth 1 -type f ! -user 0) || foreign=""
+            [[ -z "$foreign" ]] || needed=true
+        fi
+    done
+
+    [[ "$needed" == "true" ]] || return 0
+    log_warn "Some existing domains still use the old directory layout."
+    log_warn "Check with 'server-tools vhost harden --all --dry-run', then run 'server-tools vhost harden --all'."
+}
+
 install_tools() {
     local install_dir="$ST_INSTALL_DIR"
     local bin_dir="$ST_BIN_DIR"
@@ -154,6 +181,7 @@ CONFIGEOF
     echo ""
     audit_log "INFO" "Server tools installed to $install_dir"
     log_info "Installation complete!"
+    warn_unhardened_domains
     echo ""
     echo "Next steps:"
     echo "  1. Edit config: $ST_CONFIG_FILE"

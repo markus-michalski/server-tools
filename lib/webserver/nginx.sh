@@ -70,8 +70,8 @@ server {
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
 
-    access_log /var/www/${domain}/logs/access.log;
-    error_log /var/www/${domain}/logs/error.log;
+    access_log ${_WEB_ROOT}/${domain}/logs/access.log;
+    error_log ${_WEB_ROOT}/${domain}/logs/error.log;
 }
 VHOSTEOF
 }
@@ -138,8 +138,8 @@ WSEOF
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
 
-    access_log /var/www/${domain}/logs/access.log;
-    error_log /var/www/${domain}/logs/error.log;
+    access_log ${_WEB_ROOT}/${domain}/logs/access.log;
+    error_log ${_WEB_ROOT}/${domain}/logs/error.log;
 }
 TAILEOF
 }

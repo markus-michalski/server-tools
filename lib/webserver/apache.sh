@@ -74,8 +74,8 @@ $(apache_forwarded_headers_snippet)
 
     ServerSignature Off
 
-    ErrorLog /var/www/${domain}/logs/error.log
-    CustomLog /var/www/${domain}/logs/access.log combined
+    ErrorLog ${_WEB_ROOT}/${domain}/logs/error.log
+    CustomLog ${_WEB_ROOT}/${domain}/logs/access.log combined
 </VirtualHost>
 VHOSTEOF
 }
@@ -134,8 +134,8 @@ $(apache_forwarded_headers_snippet)
 
     ServerSignature Off
 
-    ErrorLog /var/www/${domain}/logs/error.log
-    CustomLog /var/www/${domain}/logs/access.log combined
+    ErrorLog ${_WEB_ROOT}/${domain}/logs/error.log
+    CustomLog ${_WEB_ROOT}/${domain}/logs/access.log combined
 </VirtualHost>
 PROXYEOF2
 }
@@ -433,8 +433,8 @@ apache_audit_vhost_config() {
         drift=1
     fi
 
-    local expected_error_log="/var/www/${domain}/logs/error.log"
-    local expected_access_log="/var/www/${domain}/logs/access.log"
+    local expected_error_log="${_WEB_ROOT}/${domain}/logs/error.log"
+    local expected_access_log="${_WEB_ROOT}/${domain}/logs/access.log"
     local errorlog_line customlog_line
     errorlog_line=$(grep -m1 -i "^[[:space:]]*ErrorLog[[:space:]]" <<<"$config_content" || true)
     customlog_line=$(grep -m1 -i "^[[:space:]]*CustomLog[[:space:]]" <<<"$config_content" || true)

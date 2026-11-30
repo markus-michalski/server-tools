@@ -223,6 +223,114 @@ generate_password() {
 
 # --- Safe file operations ---
 
+# Root changes files only in directories that no other account can modify.
+
+# Owner uid of a path itself, without following a final symlink
+path_owner_uid() {
+    stat -c '%u' "$1" 2>/dev/null
+}
+
+# True if only root can create, rename or remove entries in this directory
+is_root_controlled_dir() {
+    local dir="$1"
+    local owner mode
+
+    [[ -d "$dir" && ! -L "$dir" ]] || return 1
+    read -r owner mode < <(stat -c '%u %a' "$dir" 2>/dev/null) || return 1
+    [[ "$owner" == "0" ]] && (((8#$mode & 8#022) == 0))
+}
+
+_reject_path() {
+    log_error "Not a directory that only root can modify: $1"
+    log_error "It needs owner root and no group or other write access (chown root <dir>; chmod go-w <dir>)."
+}
+
+# Require that only root can modify what an absolute path leads to: every existing
+# directory on the way from / must be root-controlled, and a symlink is followed
+# only if root owns it. The check ends at the first component that does not exist.
+require_root_controlled_path() {
+    local path="$1"
+
+    if [[ "$path" != /* || "$path/" == */./* || "$path/" == */../* || "$path" == *[[:cntrl:]]* ]]; then
+        log_error "Path must be absolute, without '.', '..' or control characters: $path"
+        return 1
+    fi
+
+    if ! is_root_controlled_dir "/"; then
+        _reject_path "/"
+        return 1
+    fi
+
+    local -a pending parts
+    local current="/" part next target links=0
+    IFS=/ read -r -a pending <<<"$path"
+
+    while [[ ${#pending[@]} -gt 0 ]]; do
+        part="${pending[0]}"
+        pending=("${pending[@]:1}")
+        case "$part" in
+            "" | .) continue ;;
+            ..) # only reachable through a link target
+                current=$(dirname "$current")
+                continue
+                ;;
+        esac
+
+        next="${current%/}/${part}"
+        [[ -e "$next" || -L "$next" ]] || return 0
+
+        if [[ -L "$next" ]]; then
+            links=$((links + 1))
+            if [[ $links -gt 16 || "$(path_owner_uid "$next")" != "0" ]]; then
+                _reject_path "$next"
+                return 1
+            fi
+            target=$(readlink "$next") || return 1
+            if [[ "$target" == *[[:cntrl:]]* ]]; then
+                log_error "Link target contains control characters: $next"
+                return 1
+            fi
+            [[ "$target" == /* ]] && current="/"
+            IFS=/ read -r -a parts <<<"$target"
+            pending=("${parts[@]}" "${pending[@]}")
+            continue
+        fi
+
+        if ! is_root_controlled_dir "$next"; then
+            _reject_path "$next"
+            return 1
+        fi
+        current="$next"
+    done
+}
+
+# Run a command with the privileges of an unprivileged user: in a session of its
+# own without the admin's terminal, with a clean environment and a time limit.
+# Input and output are discarded, error output is shown with ST_DEBUG=1 only;
+# the exit status is passed on.
+run_as_user() {
+    local username="$1"
+    shift
+    local errors rc=0
+    errors=$(mktemp) || return 1
+    # A file, not a pipe: a process left behind cannot keep the caller waiting
+    setsid --wait timeout --kill-after=5 30 \
+        runuser -u "$username" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "$@" </dev/null >/dev/null 2>"$errors" || rc=$?
+    if [[ $rc -ne 0 && -s "$errors" ]]; then
+        log_debug "Command run as $username failed: $(head -c 2000 "$errors" | cat -v)"
+    fi
+    rm -f "$errors"
+    return "$rc"
+}
+
+# Words for the exit status of run_as_user
+describe_run_failure() {
+    case "$1" in
+        124 | 137) echo "timed out" ;;
+        *) echo "exit status $1" ;;
+    esac
+}
+
 # Write file with strict permissions (atomic rename, symlink-safe)
 safe_write_file() {
     local file_path="$1"

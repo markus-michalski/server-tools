@@ -275,6 +275,7 @@ cli_vhost() {
         create)
             local domain="" php="" aliases="" docroot="" vhost_type="php"
             local backend="" websocket="false" preserve_host="$ST_PROXY_PRESERVE_HOST"
+            local no_welcome="false" force="false"
             while [[ $# -gt 0 ]]; do
                 case "$1" in
                     --domain)
@@ -309,14 +310,53 @@ cli_vhost() {
                         preserve_host="$2"
                         shift 2
                         ;;
+                    --no-welcome)
+                        no_welcome="true"
+                        shift
+                        ;;
+                    --force)
+                        force="true"
+                        shift
+                        ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$domain" ]] && cli_usage "vhost create" "--domain <domain> [--type php|proxy] [--php <version>] [--backend <url>] [--websocket] [--preserve-host on|off]"
+            [[ -z "$domain" ]] && cli_usage "vhost create" "--domain <domain> [--type php|proxy] [--php <version>] [--backend <url>] [--websocket] [--preserve-host on|off] [--no-welcome] [--force]"
             if [[ "$vhost_type" != "php" ]] && [[ "$vhost_type" != "proxy" ]]; then
                 die "Invalid vhost type: $vhost_type (must be php or proxy)"
             fi
-            create_vhost "$domain" "$aliases" "${php:-$ST_DEFAULT_PHP_VERSION}" "$docroot" "false" "$vhost_type" "$backend" "$websocket" "$preserve_host"
+            create_vhost "$domain" "$aliases" "${php:-$ST_DEFAULT_PHP_VERSION}" "$docroot" "$no_welcome" "$vhost_type" "$backend" "$websocket" "$preserve_host" "$force"
+            ;;
+        harden)
+            local domain="" all="false" dry_run="false"
+            local usage="(--domain <domain> | --all) [--dry-run]"
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --domain)
+                        domain="$2"
+                        shift 2
+                        ;;
+                    --all)
+                        all="true"
+                        shift
+                        ;;
+                    --dry-run)
+                        dry_run="true"
+                        shift
+                        ;;
+                    --help | -h)
+                        cli_usage "vhost harden" "$usage"
+                        ;;
+                    *) die "Unknown option for vhost harden: $1" ;;
+                esac
+            done
+            if [[ "$all" == "true" && -z "$domain" ]]; then
+                harden_all_domains "$dry_run"
+            elif [[ "$all" == "false" && -n "$domain" ]]; then
+                harden_domain_dirs "$domain" "$dry_run"
+            else
+                cli_usage "vhost harden" "$usage"
+            fi
             ;;
         delete)
             local domain=""
@@ -421,6 +461,7 @@ Actions:
   info      Show vhost details
   redirect  Create domain redirect
   audit     Diff vhost(s) against the canonical template, surface drift
+  harden    Make domain and logs directories of existing domains root-owned
 
 Create options:
   --domain <domain>         Domain name (required)
@@ -431,9 +472,16 @@ Create options:
   --preserve-host on|off    ProxyPreserveHost (default: on)
   --aliases <aliases>       Space-separated server aliases
   --docroot <path>          Custom DocumentRoot (for type=php)
+  --no-welcome              Do not create a welcome page
+  --force                   Replace an existing vhost configuration without asking
 
 Audit options:
   --domain <domain>         Audit a single vhost (default: audit all vhosts)
+
+Harden options:
+  --domain <domain>         Harden a single domain
+  --all                     Harden every managed domain that has a logs directory
+  --dry-run                 Only report what would change
 
 Run 'server-tools vhost <action> --help' for details.
 EOF

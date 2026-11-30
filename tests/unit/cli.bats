@@ -385,6 +385,30 @@ teardown() {
     assert_output "VHOST: domain=example.com aliases=www.example.com php=8.3"
 }
 
+@test "cli_vhost harden routes a single domain" {
+    harden_domain_dirs() { echo "HARDEN: $1"; }
+    export -f harden_domain_dirs
+
+    run cli_vhost harden --domain example.com
+    assert_success
+    assert_output "HARDEN: example.com"
+}
+
+@test "cli_vhost harden --all routes to all domains" {
+    harden_all_domains() { echo "HARDEN ALL"; }
+    export -f harden_all_domains
+
+    run cli_vhost harden --all
+    assert_success
+    assert_output "HARDEN ALL"
+}
+
+@test "cli_vhost harden requires --domain or --all" {
+    run cli_vhost harden
+    assert_failure
+    assert_output --partial "Usage: server-tools vhost harden"
+}
+
 @test "cli_vhost redirect routes with parsed args" {
     create_redirect() { echo "REDIRECT: from=$1 to=$2 code=$3"; }
     export -f create_redirect

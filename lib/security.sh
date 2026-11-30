@@ -223,6 +223,45 @@ generate_password() {
 
 # --- Safe file operations ---
 
+# Root must not create, chown or chmod anything inside a directory that another
+# account can modify: entries there can be swapped for links at any time.
+
+# True if only root can create, rename or remove entries in this directory
+is_root_controlled_dir() {
+    local dir="$1"
+    local owner mode
+
+    [[ -d "$dir" && ! -L "$dir" ]] || return 1
+    read -r owner mode < <(stat -c '%u %a' "$dir" 2>/dev/null) || return 1
+    [[ "$owner" == "0" ]] && (((8#$mode & 8#022) == 0))
+}
+
+# Require that a path and all of its ancestors are controlled by root. For a path
+# that does not exist yet, the check starts at its nearest existing ancestor.
+require_root_controlled_path() {
+    local dir="$1"
+
+    while [[ ! -e "$dir" && ! -L "$dir" ]]; do
+        dir=$(dirname "$dir")
+    done
+
+    while true; do
+        if ! is_root_controlled_dir "$dir"; then
+            log_error "Not a directory that only root can modify: $dir"
+            return 1
+        fi
+        [[ "$dir" == "/" || "$dir" == "." ]] && return 0
+        dir=$(dirname "$dir")
+    done
+}
+
+# Run a command with the privileges of an unprivileged user
+run_as_user() {
+    local username="$1"
+    shift
+    runuser -u "$username" -- "$@"
+}
+
 # Write file with strict permissions (atomic rename, symlink-safe)
 safe_write_file() {
     local file_path="$1"

@@ -91,7 +91,7 @@ check_acl_support() {
 
 # Apply ACL rules for a user-domain binding
 # html/: user owns, www-data gets ACL rwX
-# logs/: www-data owns, user gets ACL rX (read-only)
+# logs/: root owns, user gets ACL rX (read-only)
 apply_acl_rules() {
     local username="$1"
     local html_dir="$2"
@@ -113,7 +113,7 @@ apply_acl_rules() {
         return 1
     }
 
-    # logs/: keep www-data ownership, grant user read-only ACL
+    # logs/: keep ownership, grant user read-only ACL
     setfacl -R -m "u:${username}:rX" "$logs_dir" || {
         log_error "setfacl failed for $logs_dir"
         return 1
@@ -145,17 +145,24 @@ remove_acl_rules() {
     log_debug "ACLs removed"
 }
 
-# Create .ssh directory with correct permissions
+# Create .ssh directory with correct permissions. The user owns the directory
+# afterwards, so everything inside it is handled with the user's privileges.
 create_ssh_dir() {
     local username="$1"
     local home_dir="$2"
     local ssh_dir="${home_dir}/.ssh"
 
-    mkdir -p "$ssh_dir"
-    touch "${ssh_dir}/authorized_keys"
-    chmod 700 "$ssh_dir"
-    chmod 600 "${ssh_dir}/authorized_keys"
-    chown -Rh "${username}:${username}" "$ssh_dir"
+    require_root_controlled_path "$home_dir" || return 1
+    if [[ -L "$ssh_dir" ]]; then
+        log_error "SSH directory is a symlink (rejected for security): $ssh_dir"
+        return 1
+    fi
+
+    mkdir -p "$ssh_dir" || return 1
+    chown -Rh "${username}:${username}" "$ssh_dir" || return 1
+    chmod 700 "$ssh_dir" || return 1
+    # shellcheck disable=SC2016 # $1 expands in the inner shell
+    run_as_user "$username" sh -c 'umask 077; [ -e "$1" ] || : >"$1"; chmod 600 "$1"' sh "${ssh_dir}/authorized_keys"
 }
 
 # Generate formatted info for a domain user (output-only, no mutations)
@@ -216,6 +223,12 @@ create_domain_user() {
 
     # Check domain directory exists
     resolve_domain_paths "$domain" || return 1
+
+    # The .ssh directory is created in the domain directory (fail fast)
+    if ! require_root_controlled_path "$_USER_HOME"; then
+        log_error "To repair an existing domain run: server-tools vhost harden --domain $domain"
+        return 1
+    fi
 
     # Check ACL support before making any changes (fail fast)
     check_acl_support || return 1
@@ -385,23 +398,33 @@ add_ssh_key() {
         return 1
     fi
 
+    if ! get_user_domain "$username" >/dev/null; then
+        log_error "User '$username' is not a domain user (home not under /var/www/)"
+        return 1
+    fi
+
     local home
     home=$(getent passwd "$username" | cut -d: -f6)
     local auth_keys="${home}/.ssh/authorized_keys"
 
     if [[ ! -f "$auth_keys" ]]; then
-        create_ssh_dir "$username" "$home"
+        create_ssh_dir "$username" "$home" || return 1
     fi
 
-    # Check for duplicate
-    if grep -qxF "$key" "$auth_keys" 2>/dev/null; then
+    # Runs as the user: the file lives in a directory the user controls.
+    # Exit status 3 reports a duplicate.
+    local rc=0
+    # shellcheck disable=SC2016 # $1 and $2 expand in the inner shell
+    run_as_user "$username" sh -c 'grep -qxF -e "$1" "$2" 2>/dev/null && exit 3; printf "%s\n" "$1" >>"$2" && chmod 600 "$2"' sh "$key" "$auth_keys" || rc=$?
+
+    if [[ $rc -eq 3 ]]; then
         log_warn "Key already exists in authorized_keys"
         return 0
     fi
-
-    printf '%s\n' "$key" >>"$auth_keys"
-    chmod 600 "$auth_keys"
-    chown "${username}:${username}" "$auth_keys"
+    if [[ $rc -ne 0 ]]; then
+        log_error "Failed to add SSH key to $auth_keys"
+        return 1
+    fi
 
     audit_log "INFO" "Added SSH key for user: $username"
     log_info "SSH key added for '$username'"

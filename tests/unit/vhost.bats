@@ -233,10 +233,11 @@ teardown() {
     assert_output --partial "maxage 30"
 }
 
-@test "generate_logrotate_config sets correct file permissions" {
+@test "generate_logrotate_config creates new log files owned by root" {
     run generate_logrotate_config "example.com"
     assert_success
-    assert_output --partial "create 640 www-data www-data"
+    assert_output --partial "create 640 root adm"
+    refute_output --partial "www-data"
 }
 
 # =============================================================================
@@ -259,4 +260,220 @@ teardown() {
     run create_vhost "bad domain" "" "" "" "false" "proxy" "http://localhost:3000" "false" "true"
     assert_failure
     assert_output --partial "Invalid domain"
+}
+
+# =============================================================================
+# ROOT FILE OPERATIONS IN DOMAIN DIRECTORIES
+# =============================================================================
+
+# Redirect all paths into the test directory and stand in for the root-only
+# checks and commands, which an unprivileged test run cannot perform. A marker
+# file named .untrusted makes a directory count as modifiable by others.
+setup_web_root() {
+    _WEB_ROOT="${TEST_TMPDIR}/www"
+    _LOGROTATE_DIR="${TEST_TMPDIR}/logrotate.d"
+    export ST_APACHE_SITES_AVAILABLE="${TEST_TMPDIR}/sites-available"
+    export ST_WEBSERVER=apache
+    mkdir -p "$_WEB_ROOT" "$_LOGROTATE_DIR" "$ST_APACHE_SITES_AVAILABLE"
+    is_root_controlled_dir() {
+        [[ -d "$1" && ! -L "$1" && ! -e "$1/.untrusted" ]]
+    }
+    chown() { echo "chown $*" >>"${TEST_TMPDIR}/chown.log"; }
+}
+
+stub_webserver() {
+    apache_enable_modules_proxy() { :; }
+    apache_enable_site() { :; }
+    apache_reload() { :; }
+}
+
+create_proxy_vhost() {
+    local force="${1:-false}"
+    create_vhost "app.example.com" "" "" "" "false" "proxy" "http://localhost:3000" "false" "true" "$force"
+}
+
+# --- logs directory ---
+
+@test "prepare_logs_dir creates a logs directory owned by root" {
+    setup_web_root
+    run prepare_logs_dir "example.com"
+    assert_success
+    assert_dir_exists "${_WEB_ROOT}/example.com/logs"
+    run cat "${TEST_TMPDIR}/chown.log"
+    assert_output "chown -h root:root ${_WEB_ROOT}/example.com/logs"
+}
+
+@test "prepare_logs_dir refuses a domain directory others can modify" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com"
+    touch "${_WEB_ROOT}/example.com/.untrusted"
+    run prepare_logs_dir "example.com"
+    assert_failure
+    assert_output --partial "vhost harden --domain example.com"
+    assert_not_exists "${_WEB_ROOT}/example.com/logs"
+}
+
+@test "prepare_logs_dir refuses a symlinked logs directory" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com" "${TEST_TMPDIR}/elsewhere"
+    ln -s "${TEST_TMPDIR}/elsewhere" "${_WEB_ROOT}/example.com/logs"
+    [[ -L "${_WEB_ROOT}/example.com/logs" ]] || skip "filesystem has no symlink support"
+    run prepare_logs_dir "example.com"
+    assert_failure
+    assert_output --partial "symlink"
+    assert_not_exists "${TEST_TMPDIR}/chown.log"
+}
+
+@test "prepare_logs_dir reports links planted inside the logs directory" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    touch "${TEST_TMPDIR}/target"
+    ln -s "${TEST_TMPDIR}/target" "${_WEB_ROOT}/example.com/logs/access.log"
+    [[ -L "${_WEB_ROOT}/example.com/logs/access.log" ]] || skip "filesystem has no symlink support"
+    run prepare_logs_dir "example.com"
+    assert_failure
+    assert_output --partial "access.log"
+}
+
+# --- document root ---
+
+@test "prepare_docroot initialises a new directory with a welcome page" {
+    setup_web_root
+    run prepare_docroot "${_WEB_ROOT}/example.com/html" "example.com"
+    assert_success
+    assert_file_contains "${_WEB_ROOT}/example.com/html/index.php" "phpversion"
+    run cat "${TEST_TMPDIR}/chown.log"
+    assert_output --partial "chown -h www-data:www-data ${_WEB_ROOT}/example.com/html"
+}
+
+@test "prepare_docroot skips the welcome page on request" {
+    setup_web_root
+    run prepare_docroot "${_WEB_ROOT}/example.com/html" "example.com" "true"
+    assert_success
+    assert_dir_exists "${_WEB_ROOT}/example.com/html"
+    assert_not_exists "${_WEB_ROOT}/example.com/html/index.php"
+}
+
+@test "prepare_docroot never overwrites an existing index.php" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/html"
+    echo "my application" >"${_WEB_ROOT}/example.com/html/index.php"
+    run prepare_docroot "${_WEB_ROOT}/example.com/html" "example.com"
+    assert_success
+    assert_not_exists "${TEST_TMPDIR}/chown.log"
+    run cat "${_WEB_ROOT}/example.com/html/index.php"
+    assert_output "my application"
+}
+
+@test "prepare_docroot leaves a directory with other content untouched" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/html"
+    touch "${_WEB_ROOT}/example.com/html/app.html"
+    run prepare_docroot "${_WEB_ROOT}/example.com/html" "example.com"
+    assert_success
+    assert_not_exists "${_WEB_ROOT}/example.com/html/index.php"
+    assert_not_exists "${TEST_TMPDIR}/chown.log"
+}
+
+@test "prepare_docroot does not write into an existing directory others control" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/html"
+    is_root_controlled_dir() { [[ "$1" != */html ]]; }
+    run prepare_docroot "${_WEB_ROOT}/example.com/html" "example.com"
+    assert_success
+    assert_not_exists "${_WEB_ROOT}/example.com/html/index.php"
+    assert_not_exists "${TEST_TMPDIR}/chown.log"
+}
+
+@test "prepare_docroot refuses to create a directory below one others control" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/html"
+    touch "${_WEB_ROOT}/example.com/html/.untrusted"
+    run prepare_docroot "${_WEB_ROOT}/example.com/html/public" "example.com"
+    assert_failure
+    assert_not_exists "${_WEB_ROOT}/example.com/html/public"
+}
+
+@test "prepare_docroot fails when the path is a regular file" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com"
+    touch "${_WEB_ROOT}/example.com/html"
+    run prepare_docroot "${_WEB_ROOT}/example.com/html" "example.com"
+    assert_failure
+}
+
+# --- creating a vhost ---
+
+@test "create_vhost writes nothing when the domain directory is not safe" {
+    setup_web_root
+    stub_webserver
+    mkdir -p "${_WEB_ROOT}/app.example.com"
+    touch "${_WEB_ROOT}/app.example.com/.untrusted"
+    # "run" disables errexit, like the interactive menu does
+    run create_proxy_vhost
+    assert_failure
+    assert_not_exists "${ST_APACHE_SITES_AVAILABLE}/app.example.com.conf"
+    assert_not_exists "${_LOGROTATE_DIR}/vhost-app.example.com"
+}
+
+# --- hardening existing domains ---
+
+@test "harden_domain_dirs takes domain and logs directory back to root and rewrites logrotate" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    echo "create 640 www-data www-data" >"${_LOGROTATE_DIR}/vhost-example.com"
+    run harden_domain_dirs "example.com"
+    assert_success
+    run cat "${TEST_TMPDIR}/chown.log"
+    assert_line --index 0 "chown -h root:root ${_WEB_ROOT}/example.com"
+    assert_line --index 1 "chown -h root:root ${_WEB_ROOT}/example.com/logs"
+    run cat "${_LOGROTATE_DIR}/vhost-example.com"
+    assert_output --partial "create 640 root adm"
+}
+
+@test "harden_domain_dirs does not create a logrotate config that did not exist" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    run harden_domain_dirs "example.com"
+    assert_success
+    assert_not_exists "${_LOGROTATE_DIR}/vhost-example.com"
+}
+
+@test "harden_domain_dirs rejects an invalid domain" {
+    setup_web_root
+    run harden_domain_dirs "../etc"
+    assert_failure
+    assert_output --partial "Invalid domain"
+}
+
+@test "harden_domain_dirs fails for a missing domain directory" {
+    setup_web_root
+    run harden_domain_dirs "missing.example.com"
+    assert_failure
+    assert_output --partial "does not exist"
+}
+
+@test "harden_domain_dirs fails when links are left in the logs directory" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    touch "${TEST_TMPDIR}/target"
+    ln -s "${TEST_TMPDIR}/target" "${_WEB_ROOT}/example.com/logs/error.log"
+    [[ -L "${_WEB_ROOT}/example.com/logs/error.log" ]] || skip "filesystem has no symlink support"
+    run harden_domain_dirs "example.com"
+    assert_failure
+    assert_output --partial "error.log"
+}
+
+@test "harden_all_domains handles every domain with a logs directory and reports failures" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/a.example.com/logs" "${_WEB_ROOT}/b.example.com/logs" "${_WEB_ROOT}/html"
+    harden_domain_dirs() {
+        echo "harden $1"
+        [[ "$1" != "a.example.com" ]]
+    }
+    run harden_all_domains
+    assert_failure
+    assert_line "harden a.example.com"
+    assert_line "harden b.example.com"
+    refute_output --partial "harden html"
 }

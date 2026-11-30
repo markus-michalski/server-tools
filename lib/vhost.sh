@@ -18,6 +18,11 @@ source "${BASH_SOURCE%/*}/backup.sh"
 source "${BASH_SOURCE%/*}/webserver/apache.sh"
 source "${BASH_SOURCE%/*}/webserver/nginx.sh"
 
+# Base directory of all domains. The webserver templates use the same path, so
+# this is not a user setting; tests point it at a temporary directory.
+_WEB_ROOT="/var/www"
+_LOGROTATE_DIR="/etc/logrotate.d"
+
 # Dispatch to the configured webserver backend's implementation of $1, called
 # with the remaining arguments. E.g. `_ws_dispatch generate_vhost_config "$domain" ...`
 # calls `apache_generate_vhost_config "$domain" ...` or `nginx_generate_vhost_config ...`
@@ -112,7 +117,7 @@ ${log_dir}/*.log {
     compress
     delaycompress
     notifempty
-    create 640 www-data www-data
+    create 640 root adm
     sharedscripts
     postrotate
         if [ -f ${pid_check} ]; then
@@ -131,7 +136,7 @@ setup_logrotate() {
 
     local config
     config=$(generate_logrotate_config "$domain")
-    safe_write_file "/etc/logrotate.d/vhost-${domain}" "$config" 644
+    safe_write_file "${_LOGROTATE_DIR}/vhost-${domain}" "$config" 644 || return 1
 
     audit_log "INFO" "Logrotate: created config for $domain"
     log_info "Logrotate configured for $domain"
@@ -140,13 +145,160 @@ setup_logrotate() {
 # Remove logrotate config for a domain
 remove_logrotate() {
     local domain="$1"
-    local config_file="/etc/logrotate.d/vhost-${domain}"
+    local config_file="${_LOGROTATE_DIR}/vhost-${domain}"
 
     if [[ -f "$config_file" ]]; then
         rm -f "$config_file"
         audit_log "INFO" "Logrotate: removed config for $domain"
         log_info "Logrotate config removed for $domain"
     fi
+}
+
+# =============================================================================
+# DOMAIN DIRECTORIES
+# =============================================================================
+
+# Fail if a logs directory holds anything but regular files and directories. The
+# webserver opens these files as root, so a link would redirect its writes.
+check_log_entries() {
+    local logs_dir="$1"
+    local unsafe
+
+    unsafe=$(find "$logs_dir" -mindepth 1 -maxdepth 1 ! -type f ! -type d) || return 1
+    [[ -z "$unsafe" ]] && return 0
+
+    log_error "Links or special files found in $logs_dir. Inspect and remove them before the webserver reloads:"
+    local entry
+    while IFS= read -r entry; do
+        printf '  %q\n' "$entry" >&2
+    done <<<"$unsafe"
+    return 1
+}
+
+# Create the logs directory of a domain, writable by root only
+prepare_logs_dir() {
+    local domain="$1"
+    local domain_dir="${_WEB_ROOT}/${domain}"
+    local logs_dir="${domain_dir}/logs"
+
+    if ! require_root_controlled_path "$domain_dir"; then
+        log_error "To repair an existing domain run: server-tools vhost harden --domain $domain"
+        return 1
+    fi
+    if [[ -L "$logs_dir" ]]; then
+        log_error "Logs directory is a symlink: $logs_dir"
+        return 1
+    fi
+
+    (umask 022 && mkdir -p "$logs_dir") || return 1
+    chown -h root:root "$logs_dir" || return 1
+    chmod 755 "$logs_dir" || return 1
+    check_log_entries "$logs_dir"
+}
+
+# Create a DocumentRoot. Only an empty directory that nobody but root can modify
+# is initialised (welcome page, webserver ownership); anything else stays as is.
+prepare_docroot() {
+    local docroot="$1"
+    local domain="$2"
+    local no_welcome="${3:-false}"
+
+    if [[ ! -e "$docroot" && ! -L "$docroot" ]]; then
+        if ! require_root_controlled_path "$docroot"; then
+            log_error "Create $docroot as the owner of its parent directory, then run this again."
+            return 1
+        fi
+        (umask 022 && mkdir -p "$docroot") || return 1
+    fi
+
+    if [[ ! -d "$docroot" ]]; then
+        log_error "DocumentRoot is not a directory: $docroot"
+        return 1
+    fi
+
+    local content
+    if ! require_root_controlled_path "$docroot" 2>/dev/null; then
+        log_info "Keeping the existing DocumentRoot unchanged: $docroot"
+        return 0
+    fi
+    content=$(ls -A "$docroot") || return 1
+    if [[ -n "$content" ]]; then
+        log_info "Keeping the existing DocumentRoot unchanged: $docroot"
+        return 0
+    fi
+
+    chmod 755 "$docroot" || return 1
+    if [[ "$no_welcome" != "true" ]]; then
+        generate_welcome_page "$domain" >"${docroot}/index.php" || return 1
+        chmod 644 "${docroot}/index.php" || return 1
+        chown -h www-data:www-data "${docroot}/index.php" || return 1
+    fi
+    # Last step: from here on the webserver user can modify the directory
+    chown -h www-data:www-data "$docroot"
+}
+
+# Take the domain and logs directories of an existing domain back to root and
+# rewrite its logrotate config
+harden_domain_dirs() {
+    local domain="$1"
+
+    validate_input "$domain" "domain" || return 1
+
+    local domain_dir="${_WEB_ROOT}/${domain}"
+    local logs_dir="${domain_dir}/logs"
+
+    if [[ -L "$domain_dir" || ! -d "$domain_dir" ]]; then
+        log_error "Domain directory does not exist or is a symlink: $domain_dir"
+        return 1
+    fi
+    require_root_controlled_path "$_WEB_ROOT" || return 1
+
+    # Parent first: afterwards nobody can swap the logs directory
+    chown -h root:root "$domain_dir" || return 1
+    chmod go-w "$domain_dir" || return 1
+
+    if [[ -L "$logs_dir" ]]; then
+        log_error "Logs directory is a symlink. Inspect and remove it: $logs_dir"
+        return 1
+    fi
+
+    local result=0
+    if [[ -d "$logs_dir" ]]; then
+        chown -h root:root "$logs_dir" || return 1
+        chmod go-w "$logs_dir" || return 1
+        check_log_entries "$logs_dir" || result=1
+    fi
+
+    if [[ -f "${_LOGROTATE_DIR}/vhost-${domain}" ]]; then
+        setup_logrotate "$domain" || return 1
+    fi
+
+    if [[ $result -eq 0 ]]; then
+        audit_log "INFO" "Hardened domain directories: $domain"
+        log_info "Domain directories of '$domain' are hardened"
+    fi
+    return "$result"
+}
+
+# Harden every domain below the web root that has a logs directory
+harden_all_domains() {
+    local dir domain
+    local found=0 failed=0
+
+    for dir in "$_WEB_ROOT"/*/; do
+        domain=$(basename "$dir")
+        [[ -e "${_WEB_ROOT}/${domain}/logs" || -L "${_WEB_ROOT}/${domain}/logs" ]] || continue
+        found=1
+        if ! validate_input "$domain" "domain" 2>/dev/null; then
+            log_warn "Skipping directory that is not a domain name: ${_WEB_ROOT}/${domain}"
+            failed=1
+            continue
+        fi
+        harden_domain_dirs "$domain" || failed=1
+    done
+
+    [[ $found -eq 0 ]] && log_info "No domains with a logs directory found in $_WEB_ROOT"
+    return "$failed"
 }
 
 # =============================================================================
@@ -208,16 +360,15 @@ create_vhost() {
         echo "  WebSocket: $websocket"
 
         # Only create logs directory
-        mkdir -p "/var/www/${domain}/logs"
-        chown www-data:www-data "/var/www/${domain}/logs"
+        prepare_logs_dir "$domain" || return 1
 
         # Setup logrotate for domain logs
-        setup_logrotate "$domain"
+        setup_logrotate "$domain" || return 1
 
         # Write proxy vhost config
         local config
         config=$(_ws_dispatch generate_proxy_config "$domain" "$aliases" "$backend_url" "$websocket" "$preserve_host")
-        safe_write_file "$(_ws_dispatch vhost_config_path "$domain")" "$config" 640
+        safe_write_file "$(_ws_dispatch vhost_config_path "$domain")" "$config" 640 || return 1
 
         # Enable required webserver modules
         _ws_dispatch enable_modules_proxy "$websocket"
@@ -235,25 +386,18 @@ create_vhost() {
         echo "  DocumentRoot: $docroot"
         echo "  PHP version:  $php_version"
 
-        # Create directory structure
-        mkdir -p "$docroot" "/var/www/${domain}/logs"
-        chown www-data:www-data "$docroot" "/var/www/${domain}/logs"
-        chmod 755 "$docroot"
+        # Create directory structure. The logs directory comes first, so that a
+        # domain directory used as DocumentRoot is not empty and stays root's.
+        prepare_logs_dir "$domain" || return 1
+        prepare_docroot "$docroot" "$domain" "$no_welcome" || return 1
 
         # Setup logrotate for domain logs
-        setup_logrotate "$domain"
-
-        # Create welcome page
-        if [[ "$no_welcome" != "true" ]]; then
-            generate_welcome_page "$domain" >"${docroot}/index.php"
-            chown www-data:www-data "${docroot}/index.php"
-            chmod 644 "${docroot}/index.php"
-        fi
+        setup_logrotate "$domain" || return 1
 
         # Write vhost config
         local config
         config=$(_ws_dispatch generate_vhost_config "$domain" "$aliases" "$php_version" "$docroot")
-        safe_write_file "$(_ws_dispatch vhost_config_path "$domain")" "$config" 640
+        safe_write_file "$(_ws_dispatch vhost_config_path "$domain")" "$config" 640 || return 1
 
         # Enable required webserver modules
         _ws_dispatch enable_modules_php

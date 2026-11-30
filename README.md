@@ -51,6 +51,13 @@ git checkout "$(git tag -l 'v*' | sort -V | tail -1)"
 sudo ./bin/server-tools install
 ```
 
+After updating from 2.5.x or older, repair the directories of existing domains
+once (see [Domain Directories](#domain-directories)):
+
+```bash
+sudo server-tools vhost harden --all
+```
+
 ### Uninstalling
 
 ```bash
@@ -151,6 +158,28 @@ create_db_for_user() {
 ```
 
 Then add a menu entry - done.
+
+## Domain Directories
+
+| Path | Owner | Notes |
+|---|---|---|
+| `/var/www/` | root | Must not be a symlink or writable by any other account |
+| `/var/www/<domain>/` | root | Must not be writable by any other account |
+| `/var/www/<domain>/logs/` | root | Not writable by the webserver user; log files are created as `root:adm` |
+| `/var/www/<domain>/html/` | `www-data` or the domain user | Website files |
+
+`vhost create` refuses to work in a domain directory that other accounts can
+modify. It only initialises a DocumentRoot (welcome page, `www-data` ownership)
+if that directory is empty and controlled by root; existing content is never
+touched.
+
+`vhost harden --domain <domain>` or `vhost harden --all` brings existing domains
+to this layout and rewrites their logrotate configuration. It fails and lists the
+entries if a logs directory contains links or special files: inspect and remove
+them before the webserver reloads.
+
+Applications can no longer create new files in `logs/`. Point application logs to
+a directory of their own.
 
 ## Database Credentials
 

@@ -344,3 +344,77 @@ teardown() {
     assert_failure
     assert_output --partial "Invalid URL"
 }
+
+# =============================================================================
+# ROOT-CONTROLLED PATHS
+# =============================================================================
+
+@test "is_root_controlled_dir accepts a root-owned directory without group/other write" {
+    stat() { echo "0 755"; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_success
+}
+
+@test "is_root_controlled_dir accepts a root-owned setgid directory" {
+    stat() { echo "0 2755"; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_success
+}
+
+@test "is_root_controlled_dir rejects a directory owned by another user" {
+    stat() { echo "33 755"; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_failure
+}
+
+@test "is_root_controlled_dir rejects a group-writable directory" {
+    stat() { echo "0 775"; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_failure
+}
+
+@test "is_root_controlled_dir rejects a world-writable sticky directory" {
+    stat() { echo "0 1777"; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_failure
+}
+
+@test "is_root_controlled_dir rejects a regular file" {
+    stat() { echo "0 644"; }
+    touch "${TEST_TMPDIR}/file"
+    run is_root_controlled_dir "${TEST_TMPDIR}/file"
+    assert_failure
+}
+
+@test "is_root_controlled_dir rejects a symlink to a directory" {
+    stat() { echo "0 755"; }
+    mkdir "${TEST_TMPDIR}/target"
+    ln -s "${TEST_TMPDIR}/target" "${TEST_TMPDIR}/link"
+    [[ -L "${TEST_TMPDIR}/link" ]] || skip "filesystem has no symlink support"
+    run is_root_controlled_dir "${TEST_TMPDIR}/link"
+    assert_failure
+}
+
+@test "require_root_controlled_path checks the nearest existing ancestor of a missing path" {
+    is_root_controlled_dir() { echo "$1" >>"${TEST_TMPDIR}/checked"; }
+    mkdir "${TEST_TMPDIR}/base"
+    run require_root_controlled_path "${TEST_TMPDIR}/base/new/deeper"
+    assert_success
+    run head -n1 "${TEST_TMPDIR}/checked"
+    assert_output "${TEST_TMPDIR}/base"
+}
+
+@test "require_root_controlled_path fails if any ancestor is not root-controlled" {
+    is_root_controlled_dir() { [[ "$1" != "${TEST_TMPDIR}" ]]; }
+    mkdir -p "${TEST_TMPDIR}/base/child"
+    run require_root_controlled_path "${TEST_TMPDIR}/base/child"
+    assert_failure
+    assert_output --partial "${TEST_TMPDIR}"
+}
+
+@test "run_as_user drops to the given user via runuser" {
+    runuser() { echo "runuser $*"; }
+    run run_as_user "dev1" chmod 600 /some/file
+    assert_success
+    assert_output "runuser -u dev1 -- chmod 600 /some/file"
+}

@@ -318,6 +318,32 @@ cli_vhost() {
             fi
             create_vhost "$domain" "$aliases" "${php:-$ST_DEFAULT_PHP_VERSION}" "$docroot" "false" "$vhost_type" "$backend" "$websocket" "$preserve_host"
             ;;
+        harden)
+            local domain="" all="false"
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --domain)
+                        domain="$2"
+                        shift 2
+                        ;;
+                    --all)
+                        all="true"
+                        shift
+                        ;;
+                    --help | -h)
+                        cli_usage "vhost harden" "--domain <domain> | --all"
+                        ;;
+                    *) shift ;;
+                esac
+            done
+            if [[ "$all" == "true" && -z "$domain" ]]; then
+                harden_all_domains
+            elif [[ "$all" == "false" && -n "$domain" ]]; then
+                harden_domain_dirs "$domain"
+            else
+                cli_usage "vhost harden" "--domain <domain> | --all"
+            fi
+            ;;
         delete)
             local domain=""
             while [[ $# -gt 0 ]]; do
@@ -421,6 +447,7 @@ Actions:
   info      Show vhost details
   redirect  Create domain redirect
   audit     Diff vhost(s) against the canonical template, surface drift
+  harden    Make domain and logs directories of existing domains root-owned
 
 Create options:
   --domain <domain>         Domain name (required)
@@ -434,6 +461,10 @@ Create options:
 
 Audit options:
   --domain <domain>         Audit a single vhost (default: audit all vhosts)
+
+Harden options:
+  --domain <domain>         Harden a single domain
+  --all                     Harden every domain that has a logs directory
 
 Run 'server-tools vhost <action> --help' for details.
 EOF

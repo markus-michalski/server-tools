@@ -170,16 +170,18 @@ create_ssh_dir() {
     fi
 
     # A key file in a directory only root can modify was put there by root
-    if is_root_controlled_dir "$ssh_dir" && [[ -f "$keys" && ! -L "$keys" ]]; then
+    if is_root_controlled_dir "$ssh_dir" && [[ -f "$keys" && ! -L "$keys" && "$(stat -c %h "$keys")" == "1" ]]; then
         chown -h "${username}:${username}" "$keys" || return 1
     fi
 
     mkdir -p "$ssh_dir" || return 1
     chown -h "${username}:${username}" "$ssh_dir" || return 1
     chmod 700 "$ssh_dir" || return 1
+    local rc=0
     # shellcheck disable=SC2016 # $1 expands in the inner shell
-    if ! run_as_user "$username" sh -c 'umask 077; [ -e "$1" ] || [ -L "$1" ] || : >"$1"; [ ! -L "$1" ] && [ -f "$1" ] && chmod 600 "$1"' sh "$keys"; then
-        log_error "Failed to set up $keys (it must be a regular file owned by $username)"
+    run_as_user "$username" sh -c 'umask 077; [ -e "$1" ] || [ -L "$1" ] || : >"$1"; [ ! -L "$1" ] && [ -f "$1" ] && chmod 600 "$1"' sh "$keys" || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        log_error "Failed to set up $keys ($(describe_run_failure "$rc")). It must be a regular file owned by $username."
         return 1
     fi
 }
@@ -451,7 +453,7 @@ printf "%s\n" "$1" >>"$2" && chmod 600 "$2"'
         return 0
     fi
     if [[ $rc -ne 0 ]]; then
-        log_error "Failed to add SSH key to $auth_keys (it must be a regular file owned by $username)"
+        log_error "Failed to add SSH key to $auth_keys ($(describe_run_failure "$rc")). It must be a regular file owned by $username."
         return 1
     fi
 

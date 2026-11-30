@@ -35,6 +35,12 @@ setup() {
     getent() { echo "dev1:x:1001:1001::${HOME_DIR}:/bin/bash"; }
 }
 
+make_hard_link() {
+    touch "$1"
+    ln "$1" "$2" 2>/dev/null || skip "no hard link support"
+    [[ "$(stat -c %h "$1")" == "2" ]] || skip "no hard link support"
+}
+
 existing_keys() {
     mkdir -p "${HOME_DIR}/.ssh"
     printf '%s\n' "ssh-ed25519 AAAAexisting old@host" >"${HOME_DIR}/.ssh/authorized_keys"
@@ -66,12 +72,84 @@ teardown() {
     assert_equal "${#lines[@]}" 2
 }
 
-@test "create_ssh_dir keeps existing keys" {
+@test "create_ssh_dir keeps existing keys and leaves their ownership to the user" {
     existing_keys
     run create_ssh_dir "dev1" "$HOME_DIR"
     assert_success
     run cat "${HOME_DIR}/.ssh/authorized_keys"
     assert_output "ssh-ed25519 AAAAexisting old@host"
+    run grep -F "chown -h dev1:dev1 ${HOME_DIR}/.ssh/authorized_keys" "${TEST_TMPDIR}/commands.log"
+    assert_failure
+}
+
+@test "create_ssh_dir does not chown a symlinked key file, even in a root-only directory" {
+    mkdir -p "${HOME_DIR}/.ssh"
+    touch "${TEST_TMPDIR}/target"
+    ln -s "${TEST_TMPDIR}/target" "${HOME_DIR}/.ssh/authorized_keys"
+    [[ -L "${HOME_DIR}/.ssh/authorized_keys" ]] || skip "filesystem has no symlink support"
+    is_root_controlled_dir() { [[ -d "$1" && ! -L "$1" ]]; }
+    run create_ssh_dir "dev1" "$HOME_DIR"
+    assert_failure
+    run grep -F "authorized_keys" "${TEST_TMPDIR}/commands.log"
+    assert_failure
+}
+
+@test "create_ssh_dir does not chown a key file with a second name" {
+    mkdir -p "${HOME_DIR}/.ssh"
+    make_hard_link "${TEST_TMPDIR}/target" "${HOME_DIR}/.ssh/authorized_keys"
+    is_root_controlled_dir() { [[ -d "$1" && ! -L "$1" ]]; }
+    run create_ssh_dir "dev1" "$HOME_DIR"
+    assert_success
+    run grep -F "chown -h dev1:dev1 ${HOME_DIR}/.ssh/authorized_keys" "${TEST_TMPDIR}/commands.log"
+    assert_failure
+}
+
+@test "create_ssh_dir does not create the target of a dangling key file link" {
+    mkdir -p "${HOME_DIR}/.ssh" "${TEST_TMPDIR}/elsewhere"
+    touch "${TEST_TMPDIR}/elsewhere/keys"
+    ln -s "${TEST_TMPDIR}/elsewhere/keys" "${HOME_DIR}/.ssh/authorized_keys"
+    [[ -L "${HOME_DIR}/.ssh/authorized_keys" ]] || skip "filesystem has no symlink support"
+    rm "${TEST_TMPDIR}/elsewhere/keys"
+    run create_ssh_dir "dev1" "$HOME_DIR"
+    assert_failure
+    assert_not_exists "${TEST_TMPDIR}/elsewhere/keys"
+}
+
+@test "add_ssh_key does not write through a symlinked key file" {
+    mkdir -p "${HOME_DIR}/.ssh"
+    echo "untouched" >"${TEST_TMPDIR}/target"
+    ln -s "${TEST_TMPDIR}/target" "${HOME_DIR}/.ssh/authorized_keys"
+    [[ -L "${HOME_DIR}/.ssh/authorized_keys" ]] || skip "filesystem has no symlink support"
+    run add_ssh_key "dev1" "$KEY"
+    assert_failure
+    assert_output --partial "regular file"
+    run cat "${TEST_TMPDIR}/target"
+    assert_output "untouched"
+}
+
+@test "add_ssh_key reports a command that timed out" {
+    mkdir -p "${HOME_DIR}/.ssh"
+    touch "${HOME_DIR}/.ssh/authorized_keys"
+    run_as_user() { return 124; }
+    run add_ssh_key "dev1" "$KEY"
+    assert_failure
+    assert_output --partial "timed out"
+}
+
+@test "create_ssh_dir reports the exit status of a failed command" {
+    run_as_user() { return 7; }
+    run create_ssh_dir "dev1" "$HOME_DIR"
+    assert_failure
+    assert_output --partial "exit status 7"
+}
+
+@test "create_domain_user checks what the logs directory contains" {
+    stub_domain_user_creation
+    make_hard_link "${TEST_TMPDIR}/target" "${_WEB_ROOT}/example.com/logs/access.log"
+    run create_domain_user "example.com" "dev1"
+    assert_failure
+    assert_output --partial "access.log"
+    assert_not_exists "${TEST_TMPDIR}/commands.log"
 }
 
 @test "create_ssh_dir sets modes 700 and 600" {

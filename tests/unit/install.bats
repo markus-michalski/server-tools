@@ -59,6 +59,27 @@ setup() {
     assert_output ""
 }
 
+@test "warn_unhardened_domains reports log files not owned by root" {
+    [[ "$EUID" -ne 0 ]] || skip "needs an unprivileged test run"
+    echo "    create 640 root adm" >"${_LOGROTATE_DIR}/vhost-example.com"
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    touch "${_WEB_ROOT}/example.com/logs/access.log"
+    path_owner_uid() { echo 0; }
+    run warn_unhardened_domains
+    assert_output --partial "vhost harden --all"
+}
+
+@test "warn_unhardened_domains accepts worker-owned log files on Nginx" {
+    echo "    create 640 root adm" >"${_LOGROTATE_DIR}/vhost-example.com"
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    touch "${_WEB_ROOT}/example.com/logs/access.log"
+    path_owner_uid() { echo 0; }
+    ST_WEBSERVER=nginx
+    run warn_unhardened_domains
+    assert_success
+    assert_output ""
+}
+
 @test "warn_unhardened_domains stays quiet without managed domains" {
     run warn_unhardened_domains
     assert_success

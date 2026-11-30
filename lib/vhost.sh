@@ -203,7 +203,9 @@ prepare_logs_dir() {
     fi
     chown -h root "$logs_dir" || return 1
     chmod "$mode" "$logs_dir" || return 1
-    check_log_entries "$logs_dir"
+    check_log_entries "$logs_dir" || return 1
+    # Log files an older version left behind
+    secure_log_files "$logs_dir"
 }
 
 # Hand existing log files to root, so the webserver user can no longer change them

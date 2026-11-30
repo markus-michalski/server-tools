@@ -295,6 +295,13 @@ create_php_vhost() {
     create_vhost "site.example.com" "" "8.3" "$docroot" "$no_welcome" "php" "" "false" "true" "true"
 }
 
+# Creates a file with two names, or skips where that is not supported
+make_hard_link() {
+    touch "$1"
+    ln "$1" "$2" 2>/dev/null || skip "no hard link support"
+    [[ "$(stat -c %h "$1")" == "2" ]] || skip "no hard link support"
+}
+
 # Skips unless chmod has an effect on this file system
 require_chmod_support() {
     local probe="${TEST_TMPDIR}/probe"
@@ -355,6 +362,83 @@ create_proxy_vhost() {
     run check_log_entries "${_WEB_ROOT}/example.com/logs"
     assert_failure
     assert_output --partial "app"
+}
+
+@test "check_log_entries also looks inside subdirectories" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/logs/app"
+    make_hard_link "${TEST_TMPDIR}/other" "${_WEB_ROOT}/example.com/logs/app/nested.log"
+    run check_log_entries "${_WEB_ROOT}/example.com/logs"
+    assert_failure
+    assert_output --partial "nested.log"
+}
+
+@test "harden_domain_dirs does not change a log file with a second name" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    make_hard_link "${TEST_TMPDIR}/other" "${_WEB_ROOT}/example.com/logs/access.log"
+    run harden_domain_dirs "example.com"
+    assert_failure
+    run grep -F "access.log" "${TEST_TMPDIR}/chown.log"
+    assert_failure
+}
+
+@test "harden_domain_dirs reports unexpected log entries in a dry run" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    make_hard_link "${TEST_TMPDIR}/other" "${_WEB_ROOT}/example.com/logs/access.log"
+    run harden_domain_dirs "example.com" "true"
+    assert_failure
+    assert_output --partial "access.log"
+    assert_not_exists "${TEST_TMPDIR}/chown.log"
+}
+
+@test "harden_domain_dirs records the previous ownership in the audit log" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    describe_ownership() { echo "deploy:www-data 750"; }
+    run harden_domain_dirs "example.com"
+    assert_success
+    assert_file_contains "$ST_AUDIT_LOG" "was deploy:www-data 750"
+}
+
+@test "create_vhost hands log files of an older version to root" {
+    setup_web_root
+    stub_webserver
+    mkdir -p "${_WEB_ROOT}/site.example.com/logs"
+    touch "${_WEB_ROOT}/site.example.com/logs/access.log"
+    run create_php_vhost
+    assert_success
+    assert_file_contains "${TEST_TMPDIR}/chown.log" "chown -h root:adm ${_WEB_ROOT}/site.example.com/logs/access.log"
+}
+
+@test "create_vhost keeps the old config when its backup fails" {
+    setup_web_root
+    stub_webserver
+    echo "custom config" >"${ST_APACHE_SITES_AVAILABLE}/app.example.com.conf"
+    backup_before_delete() { return 1; }
+    run create_proxy_vhost "true"
+    assert_failure
+    run cat "${ST_APACHE_SITES_AVAILABLE}/app.example.com.conf"
+    assert_output "custom config"
+}
+
+@test "create_vhost proxy mode stops when the logrotate config cannot be written" {
+    setup_web_root
+    stub_webserver
+    safe_write_file() { return 1; }
+    run create_proxy_vhost
+    assert_failure
+    assert_not_exists "${TEST_TMPDIR}/webserver.log"
+}
+
+@test "create_vhost proxy mode stops when the vhost config cannot be written" {
+    setup_web_root
+    stub_webserver
+    safe_write_file() { [[ "$1" == "${_LOGROTATE_DIR}/"* ]]; }
+    run create_proxy_vhost
+    assert_failure
+    assert_not_exists "${TEST_TMPDIR}/webserver.log"
 }
 
 @test "check_log_entries rejects a file with more than one name" {

@@ -430,6 +430,28 @@ teardown() {
     assert_output "/"
 }
 
+@test "require_root_controlled_path rejects a path with a newline" {
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "${TEST_TMPDIR}/a"$'\n'"/x"
+    assert_failure
+    assert_output --partial "control characters"
+}
+
+@test "require_root_controlled_path says how to repair a rejected directory" {
+    is_root_controlled_dir() { return 1; }
+    run require_root_controlled_path "$TEST_TMPDIR"
+    assert_failure
+    assert_output --partial "chmod go-w"
+}
+
+@test "path_owner_uid reports the owner of a link, not of its target" {
+    [[ "$EUID" -ne 0 ]] || skip "needs an unprivileged test run"
+    ln -s / "${TEST_TMPDIR}/link"
+    [[ -L "${TEST_TMPDIR}/link" ]] || skip "filesystem has no symlink support"
+    run path_owner_uid "${TEST_TMPDIR}/link"
+    assert_output "$EUID"
+}
+
 @test "require_root_controlled_path rejects a relative path" {
     is_root_controlled_dir() { return 0; }
     run require_root_controlled_path "some/dir"
@@ -508,4 +530,28 @@ teardown() {
     assert_output ""
     run cat "${TEST_TMPDIR}/stdin"
     assert_output ""
+}
+
+@test "run_as_user shows error output of a failed command only in debug mode" {
+    setsid() {
+        echo "permission denied" >&2
+        return 1
+    }
+    run run_as_user "dev1" true
+    assert_failure
+    assert_output ""
+
+    export ST_DEBUG=1
+    run run_as_user "dev1" true
+    assert_failure
+    assert_output --partial "permission denied"
+}
+
+@test "describe_run_failure names timeouts" {
+    run describe_run_failure 124
+    assert_output "timed out"
+    run describe_run_failure 137
+    assert_output "timed out"
+    run describe_run_failure 1
+    assert_output "exit status 1"
 }

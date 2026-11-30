@@ -68,6 +68,16 @@ test_old_layout() {
     fi
     rm -f "${dir}/logs/extra.log"
     "$ST" vhost harden --domain "$OLD"
+
+    step "harden reports a subdirectory others can modify"
+    mkdir "${dir}/logs/app"
+    chown root:www-data "${dir}/logs/app"
+    chmod 775 "${dir}/logs/app"
+    if "$ST" vhost harden --domain "$OLD"; then
+        fail "harden accepted a group-writable subdirectory"
+    fi
+    rmdir "${dir}/logs/app"
+    "$ST" vhost harden --domain "$OLD"
 }
 
 test_vhost_create() {
@@ -79,7 +89,9 @@ test_vhost_create() {
     assert_stat "${dir}/logs" "root:root 755"
     assert_stat "${dir}/html" "www-data:www-data 755"
     assert_stat "${dir}/html/index.php" "www-data:www-data 644"
-    request "$NEW"
+    local page
+    page=$(curl -fsS -H "Host: ${NEW}" http://127.0.0.1/)
+    grep -q "<h1>Welcome to ${NEW}</h1>" <<<"$page" || fail "PHP does not render the welcome page"
 
     step "replacing a vhost needs --force and keeps the site"
     echo '<?php echo "app";' >"${dir}/html/index.php"
@@ -112,9 +124,15 @@ test_logrotate() {
     request "$NEW"
     logrotate -f -s "$state" "/etc/logrotate.d/vhost-${NEW}"
     assert_stat "${dir}/logs/access.log" "root:adm 640"
-    request "$NEW"
-    sleep 1
-    [[ -s "${dir}/logs/access.log" ]] || fail "the webserver does not write to the new log file"
+    # The reload after rotation is asynchronous: an old worker may still answer
+    # and log to the rotated file
+    local attempt
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        request "$NEW"
+        sleep 1
+        [[ ! -s "${dir}/logs/access.log" ]] || break
+    done
+    [[ -s "${dir}/logs/access.log" ]] || fail "the webserver does not write to the new log file (${attempt} attempts)"
     runuser -u "$DEV" -- cat "${dir}/logs/access.log" >/dev/null || fail "domain user cannot read the log"
     # shellcheck disable=SC2016 # $1 expands in the inner shell
     if runuser -u www-data -- sh -c 'echo x >>"$1"' sh "${dir}/logs/access.log"; then

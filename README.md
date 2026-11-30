@@ -186,7 +186,8 @@ brings existing domains to this layout:
 - The domain and logs directories get owner `root` and lose group and other write
   access. Groups are kept. A deploy user who owns a domain directory loses that
   owner access; you are asked before this happens.
-- Existing log files become `root:adm` with mode `640`.
+- Existing log files become `root:adm` with mode `640` (`vhost create` does the
+  same for a domain it is run on).
 - The domain's logrotate configuration is rewritten.
 - It fails and lists unexpected entries in a logs directory (anything but plain
   files, and directories only root can modify). Inspect and remove them before
@@ -195,9 +196,12 @@ brings existing domains to this layout:
 `--all` covers domains with a vhost or logrotate configuration and skips other
 directories. `--dry-run` only reports.
 
-Applications can no longer create or change files in `logs/`; point application
-logs to a directory of their own. Programs that read domain logs through the
-`www-data` group need membership in `adm` instead.
+Applications can no longer create files in `logs/` or change them; point
+application logs to a directory of their own. Nginx is an exception for existing
+files: when it reopens its logs (for example during the system's own log
+rotation), it assigns them to its worker user. The directory stays root's.
+Programs that read domain logs through the `www-data` group need membership in
+`adm` instead.
 
 ## Database Credentials
 

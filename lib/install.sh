@@ -29,7 +29,7 @@ _st_install_dir_looks_like_ours() {
 # Existing domains keep the directory layout of older versions until they are
 # hardened. Point to that step if any managed domain still needs it.
 warn_unhardened_domains() {
-    local config domain logs_dir
+    local config domain logs_dir foreign
     local needed=false
 
     for config in "$_LOGROTATE_DIR"/vhost-*; do
@@ -40,6 +40,11 @@ warn_unhardened_domains() {
             needed=true
         elif [[ -d "$logs_dir" && "$(path_owner_uid "$logs_dir")" != "0" ]]; then
             needed=true
+        elif [[ -d "$logs_dir" && "${ST_WEBSERVER:-apache}" != "nginx" ]]; then
+            # Not for Nginx: it gives its log files to the worker user again
+            # whenever it reopens them
+            foreign=$(find "$logs_dir" -maxdepth 1 -type f ! -user 0) || foreign=""
+            [[ -z "$foreign" ]] || needed=true
         fi
     done
 

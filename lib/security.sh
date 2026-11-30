@@ -251,8 +251,8 @@ _reject_path() {
 require_root_controlled_path() {
     local path="$1"
 
-    if [[ "$path" != /* || "$path/" == */./* || "$path/" == */../* ]]; then
-        log_error "Path must be absolute and free of '.' and '..': $path"
+    if [[ "$path" != /* || "$path/" == */./* || "$path/" == */../* || "$path" == *[[:cntrl:]]* ]]; then
+        log_error "Path must be absolute, without '.', '..' or control characters: $path"
         return 1
     fi
 
@@ -286,6 +286,10 @@ require_root_controlled_path() {
                 return 1
             fi
             target=$(readlink "$next") || return 1
+            if [[ "$target" == *[[:cntrl:]]* ]]; then
+                log_error "Link target contains control characters: $next"
+                return 1
+            fi
             [[ "$target" == /* ]] && current="/"
             IFS=/ read -r -a parts <<<"$target"
             pending=("${parts[@]}" "${pending[@]}")
@@ -302,12 +306,29 @@ require_root_controlled_path() {
 
 # Run a command with the privileges of an unprivileged user: in a session of its
 # own without the admin's terminal, with a clean environment and a time limit.
-# Input and output are discarded; the exit status is passed on.
+# Input and output are discarded, error output is shown with ST_DEBUG=1 only;
+# the exit status is passed on.
 run_as_user() {
     local username="$1"
     shift
+    local errors rc=0
+    errors=$(mktemp) || return 1
+    # A file, not a pipe: a process left behind cannot keep the caller waiting
     setsid --wait timeout --kill-after=5 30 \
-        runuser -u "$username" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "$@" </dev/null >/dev/null 2>&1
+        runuser -u "$username" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "$@" </dev/null >/dev/null 2>"$errors" || rc=$?
+    if [[ $rc -ne 0 && -s "$errors" ]]; then
+        log_debug "Command run as $username failed: $(head -c 2000 "$errors" | cat -v)"
+    fi
+    rm -f "$errors"
+    return "$rc"
+}
+
+# Words for the exit status of run_as_user
+describe_run_failure() {
+    case "$1" in
+        124 | 137) echo "timed out" ;;
+        *) echo "exit status $1" ;;
+    esac
 }
 
 # Write file with strict permissions (atomic rename, symlink-safe)

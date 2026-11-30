@@ -33,6 +33,12 @@ ST_DEFAULT_COLLATION="${ST_DEFAULT_COLLATION:-utf8mb4_unicode_ci}"
 ST_PASSWORD_LENGTH="${ST_PASSWORD_LENGTH:-25}"
 ST_PASSWORD_MIN_LENGTH="${ST_PASSWORD_MIN_LENGTH:-12}"
 
+# Fixed system paths, deliberately not taken from the environment: the base
+# directory of all domains, the logrotate and the PHP-FPM socket directory.
+_WEB_ROOT="/var/www"
+_LOGROTATE_DIR="/etc/logrotate.d"
+_PHP_RUN_DIR="/run/php"
+
 # Webserver backend selection
 ST_WEBSERVER="${ST_WEBSERVER:-apache}" # apache | nginx
 

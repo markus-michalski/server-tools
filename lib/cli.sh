@@ -328,7 +328,8 @@ cli_vhost() {
             create_vhost "$domain" "$aliases" "${php:-$ST_DEFAULT_PHP_VERSION}" "$docroot" "$no_welcome" "$vhost_type" "$backend" "$websocket" "$preserve_host" "$force"
             ;;
         harden)
-            local domain="" all="false"
+            local domain="" all="false" dry_run="false"
+            local usage="(--domain <domain> | --all) [--dry-run]"
             while [[ $# -gt 0 ]]; do
                 case "$1" in
                     --domain)
@@ -339,18 +340,22 @@ cli_vhost() {
                         all="true"
                         shift
                         ;;
-                    --help | -h)
-                        cli_usage "vhost harden" "--domain <domain> | --all"
+                    --dry-run)
+                        dry_run="true"
+                        shift
                         ;;
-                    *) shift ;;
+                    --help | -h)
+                        cli_usage "vhost harden" "$usage"
+                        ;;
+                    *) die "Unknown option for vhost harden: $1" ;;
                 esac
             done
             if [[ "$all" == "true" && -z "$domain" ]]; then
-                harden_all_domains
+                harden_all_domains "$dry_run"
             elif [[ "$all" == "false" && -n "$domain" ]]; then
-                harden_domain_dirs "$domain"
+                harden_domain_dirs "$domain" "$dry_run"
             else
-                cli_usage "vhost harden" "--domain <domain> | --all"
+                cli_usage "vhost harden" "$usage"
             fi
             ;;
         delete)
@@ -475,7 +480,8 @@ Audit options:
 
 Harden options:
   --domain <domain>         Harden a single domain
-  --all                     Harden every domain that has a logs directory
+  --all                     Harden every managed domain that has a logs directory
+  --dry-run                 Only report what would change
 
 Run 'server-tools vhost <action> --help' for details.
 EOF

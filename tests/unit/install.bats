@@ -28,6 +28,41 @@ setup() {
     LIB_DIR="${PROJECT_ROOT}/lib"
 
     source_lib "install"
+
+    # Keep the check for existing domains away from the real system
+    _WEB_ROOT="${TEST_TMPDIR}/www"
+    _LOGROTATE_DIR="${TEST_TMPDIR}/logrotate.d"
+    mkdir -p "$_WEB_ROOT" "$_LOGROTATE_DIR"
+}
+
+@test "install_tools points to vhost harden when a domain uses the old logrotate config" {
+    echo "    create 640 www-data www-data" >"${_LOGROTATE_DIR}/vhost-example.com"
+    run install_tools
+    assert_output --partial "vhost harden --all"
+}
+
+@test "warn_unhardened_domains reports a logs directory not owned by root" {
+    echo "    create 640 root adm" >"${_LOGROTATE_DIR}/vhost-example.com"
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    path_owner_uid() { echo 33; }
+    run warn_unhardened_domains
+    assert_success
+    assert_output --partial "vhost harden --all"
+}
+
+@test "warn_unhardened_domains stays quiet for hardened domains" {
+    echo "    create 640 root adm" >"${_LOGROTATE_DIR}/vhost-example.com"
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    path_owner_uid() { echo 0; }
+    run warn_unhardened_domains
+    assert_success
+    assert_output ""
+}
+
+@test "warn_unhardened_domains stays quiet without managed domains" {
+    run warn_unhardened_domains
+    assert_success
+    assert_output ""
 }
 
 teardown() {

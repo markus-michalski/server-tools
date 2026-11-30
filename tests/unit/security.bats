@@ -395,13 +395,90 @@ teardown() {
     assert_failure
 }
 
-@test "require_root_controlled_path checks the nearest existing ancestor of a missing path" {
+@test "is_root_controlled_dir rejects a world-writable directory" {
+    stat() { echo "0 757"; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_failure
+}
+
+@test "is_root_controlled_dir fails when stat fails" {
+    stat() { return 1; }
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_failure
+}
+
+@test "is_root_controlled_dir accepts the real file system root" {
+    [[ "$(command stat -c %u /)" == "0" ]] || skip "/ is not owned by uid 0 here"
+    run is_root_controlled_dir "/"
+    assert_success
+}
+
+@test "is_root_controlled_dir rejects a real directory of an unprivileged user" {
+    [[ "$EUID" -ne 0 ]] || skip "needs an unprivileged test run"
+    run is_root_controlled_dir "$TEST_TMPDIR"
+    assert_failure
+}
+
+@test "require_root_controlled_path stops at the first missing component" {
     is_root_controlled_dir() { echo "$1" >>"${TEST_TMPDIR}/checked"; }
     mkdir "${TEST_TMPDIR}/base"
     run require_root_controlled_path "${TEST_TMPDIR}/base/new/deeper"
     assert_success
-    run head -n1 "${TEST_TMPDIR}/checked"
+    run tail -n1 "${TEST_TMPDIR}/checked"
     assert_output "${TEST_TMPDIR}/base"
+    run head -n1 "${TEST_TMPDIR}/checked"
+    assert_output "/"
+}
+
+@test "require_root_controlled_path rejects a relative path" {
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "some/dir"
+    assert_failure
+    assert_output --partial "absolute"
+}
+
+@test "require_root_controlled_path rejects '..' components" {
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "${TEST_TMPDIR}/new/../other"
+    assert_failure
+}
+
+@test "require_root_controlled_path rejects '.' components" {
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "${TEST_TMPDIR}/./other"
+    assert_failure
+}
+
+@test "require_root_controlled_path follows a symlink owned by root and checks its target" {
+    mkdir -p "${TEST_TMPDIR}/target/sub"
+    ln -s "${TEST_TMPDIR}/target" "${TEST_TMPDIR}/link"
+    [[ -L "${TEST_TMPDIR}/link" ]] || skip "filesystem has no symlink support"
+    path_owner_uid() { echo 0; }
+    is_root_controlled_dir() { echo "$1" >>"${TEST_TMPDIR}/checked"; }
+    run require_root_controlled_path "${TEST_TMPDIR}/link/sub"
+    assert_success
+    run tail -n1 "${TEST_TMPDIR}/checked"
+    assert_output "${TEST_TMPDIR}/target/sub"
+}
+
+@test "require_root_controlled_path rejects a symlink target others control" {
+    mkdir "${TEST_TMPDIR}/target"
+    ln -s "../$(basename "$TEST_TMPDIR")/target" "${TEST_TMPDIR}/link"
+    [[ -L "${TEST_TMPDIR}/link" ]] || skip "filesystem has no symlink support"
+    path_owner_uid() { echo 0; }
+    is_root_controlled_dir() { [[ "$1" != */target ]]; }
+    run require_root_controlled_path "${TEST_TMPDIR}/link"
+    assert_failure
+}
+
+@test "require_root_controlled_path rejects a symlink not owned by root, even with a trailing slash" {
+    mkdir "${TEST_TMPDIR}/target"
+    ln -s "${TEST_TMPDIR}/target" "${TEST_TMPDIR}/link"
+    [[ -L "${TEST_TMPDIR}/link" ]] || skip "filesystem has no symlink support"
+    path_owner_uid() { echo 1001; }
+    is_root_controlled_dir() { return 0; }
+    run require_root_controlled_path "${TEST_TMPDIR}/link/"
+    assert_failure
 }
 
 @test "require_root_controlled_path fails if any ancestor is not root-controlled" {
@@ -412,9 +489,23 @@ teardown() {
     assert_output --partial "${TEST_TMPDIR}"
 }
 
-@test "run_as_user drops to the given user via runuser" {
-    runuser() { echo "runuser $*"; }
+@test "run_as_user runs in a new session, time-limited, with a clean environment" {
+    setsid() { echo "setsid $*" >"${TEST_TMPDIR}/call"; }
     run run_as_user "dev1" chmod 600 /some/file
     assert_success
-    assert_output "runuser -u dev1 -- chmod 600 /some/file"
+    run cat "${TEST_TMPDIR}/call"
+    assert_output "setsid --wait timeout --kill-after=5 30 runuser -u dev1 -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin chmod 600 /some/file"
+}
+
+@test "run_as_user gives the command no input, hides its output and passes the status on" {
+    setsid() {
+        cat >"${TEST_TMPDIR}/stdin"
+        echo "visible"
+        return 3
+    }
+    run run_as_user "dev1" true <<<"typed by the admin"
+    assert_equal "$status" 3
+    assert_output ""
+    run cat "${TEST_TMPDIR}/stdin"
+    assert_output ""
 }

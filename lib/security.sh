@@ -223,8 +223,12 @@ generate_password() {
 
 # --- Safe file operations ---
 
-# Root must not create, chown or chmod anything inside a directory that another
-# account can modify: entries there can be swapped for links at any time.
+# Root changes files only in directories that no other account can modify.
+
+# Owner uid of a path itself, without following a final symlink
+path_owner_uid() {
+    stat -c '%u' "$1" 2>/dev/null
+}
 
 # True if only root can create, rename or remove entries in this directory
 is_root_controlled_dir() {
@@ -236,30 +240,74 @@ is_root_controlled_dir() {
     [[ "$owner" == "0" ]] && (((8#$mode & 8#022) == 0))
 }
 
-# Require that a path and all of its ancestors are controlled by root. For a path
-# that does not exist yet, the check starts at its nearest existing ancestor.
+_reject_path() {
+    log_error "Not a directory that only root can modify: $1"
+    log_error "It needs owner root and no group or other write access (chown root <dir>; chmod go-w <dir>)."
+}
+
+# Require that only root can modify what an absolute path leads to: every existing
+# directory on the way from / must be root-controlled, and a symlink is followed
+# only if root owns it. The check ends at the first component that does not exist.
 require_root_controlled_path() {
-    local dir="$1"
+    local path="$1"
 
-    while [[ ! -e "$dir" && ! -L "$dir" ]]; do
-        dir=$(dirname "$dir")
-    done
+    if [[ "$path" != /* || "$path/" == */./* || "$path/" == */../* ]]; then
+        log_error "Path must be absolute and free of '.' and '..': $path"
+        return 1
+    fi
 
-    while true; do
-        if ! is_root_controlled_dir "$dir"; then
-            log_error "Not a directory that only root can modify: $dir"
+    if ! is_root_controlled_dir "/"; then
+        _reject_path "/"
+        return 1
+    fi
+
+    local -a pending parts
+    local current="/" part next target links=0
+    IFS=/ read -r -a pending <<<"$path"
+
+    while [[ ${#pending[@]} -gt 0 ]]; do
+        part="${pending[0]}"
+        pending=("${pending[@]:1}")
+        case "$part" in
+            "" | .) continue ;;
+            ..) # only reachable through a link target
+                current=$(dirname "$current")
+                continue
+                ;;
+        esac
+
+        next="${current%/}/${part}"
+        [[ -e "$next" || -L "$next" ]] || return 0
+
+        if [[ -L "$next" ]]; then
+            links=$((links + 1))
+            if [[ $links -gt 16 || "$(path_owner_uid "$next")" != "0" ]]; then
+                _reject_path "$next"
+                return 1
+            fi
+            target=$(readlink "$next") || return 1
+            [[ "$target" == /* ]] && current="/"
+            IFS=/ read -r -a parts <<<"$target"
+            pending=("${parts[@]}" "${pending[@]}")
+            continue
+        fi
+
+        if ! is_root_controlled_dir "$next"; then
+            _reject_path "$next"
             return 1
         fi
-        [[ "$dir" == "/" || "$dir" == "." ]] && return 0
-        dir=$(dirname "$dir")
+        current="$next"
     done
 }
 
-# Run a command with the privileges of an unprivileged user
+# Run a command with the privileges of an unprivileged user: in a session of its
+# own without the admin's terminal, with a clean environment and a time limit.
+# Input and output are discarded; the exit status is passed on.
 run_as_user() {
     local username="$1"
     shift
-    runuser -u "$username" -- "$@"
+    setsid --wait timeout --kill-after=5 30 \
+        runuser -u "$username" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "$@" </dev/null >/dev/null 2>&1
 }
 
 # Write file with strict permissions (atomic rename, symlink-safe)

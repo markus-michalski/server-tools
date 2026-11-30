@@ -119,6 +119,11 @@ mysqldump_bin() {
 
 # --- User interaction ---
 
+# True if prompts can be answered by a person
+stdin_is_terminal() {
+    [[ -t 0 ]]
+}
+
 # Ask for confirmation, returns 0 for yes, 1 for no
 # Skips prompt when ST_AUTO_CONFIRM is set (for CLI --yes flag)
 # Usage: confirm "Delete database?" || return 1

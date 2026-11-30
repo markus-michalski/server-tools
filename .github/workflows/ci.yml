@@ -45,6 +45,26 @@ jobs:
       - name: Run tests
         run: bats tests/unit/*.bats
 
+  integration:
+    runs-on: ubuntu-24.04
+    name: Integration (root)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Apache, PHP-FPM, ACL tools and logrotate
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apache2 php8.3-fpm acl logrotate curl
+          sudo systemctl stop nginx || true
+          sudo systemctl start php8.3-fpm
+          sudo systemctl restart apache2
+
+      - name: Install server-tools
+        run: sudo ./bin/server-tools install
+
+      - name: Verify ownership and permissions on a real system
+        run: sudo CI=true bash tests/integration/hardening.sh
+
   install-smoke-test:
     runs-on: ubuntu-latest
     name: Install Smoke Test

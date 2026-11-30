@@ -84,7 +84,7 @@ get_webserver_error_log() {
 
     if [[ -n "$domain" ]]; then
         # Domain-specific log (written by both the Apache and Nginx vhost templates)
-        local domain_log="/var/www/${domain}/logs/error.log"
+        local domain_log="${_WEB_ROOT}/${domain}/logs/error.log"
         if [[ -f "$domain_log" ]]; then
             echo "$domain_log"
             return 0
@@ -110,7 +110,7 @@ get_webserver_access_log() {
     log_dir=$(_webserver_log_dir)
 
     if [[ -n "$domain" ]]; then
-        local domain_log="/var/www/${domain}/logs/access.log"
+        local domain_log="${_WEB_ROOT}/${domain}/logs/access.log"
         if [[ -f "$domain_log" ]]; then
             echo "$domain_log"
             return 0

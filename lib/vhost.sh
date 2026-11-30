@@ -18,11 +18,6 @@ source "${BASH_SOURCE%/*}/backup.sh"
 source "${BASH_SOURCE%/*}/webserver/apache.sh"
 source "${BASH_SOURCE%/*}/webserver/nginx.sh"
 
-# Base directory of all domains. The webserver templates use the same path, so
-# this is not a user setting; tests point it at a temporary directory.
-_WEB_ROOT="/var/www"
-_LOGROTATE_DIR="/etc/logrotate.d"
-
 # Dispatch to the configured webserver backend's implementation of $1, called
 # with the remaining arguments. E.g. `_ws_dispatch generate_vhost_config "$domain" ...`
 # calls `apache_generate_vhost_config "$domain" ...` or `nginx_generate_vhost_config ...`
@@ -44,11 +39,16 @@ _ws_dispatch() {
 detect_php_versions() {
     local versions=()
     for version in $ST_PHP_VERSIONS_TO_SCAN; do
-        if [[ -S "/run/php/php${version}-fpm.sock" ]]; then
+        if php_fpm_available "$version"; then
             versions+=("$version")
         fi
     done
     echo "${versions[*]}"
+}
+
+# True if the PHP-FPM socket of a version exists
+php_fpm_available() {
+    [[ -S "${_PHP_RUN_DIR}/php${1}-fpm.sock" ]]
 }
 
 # Generate welcome page content (pure function)
@@ -98,7 +98,7 @@ PHPEOF
 # now, once, based on $ST_WEBSERVER at the time the vhost is created.
 generate_logrotate_config() {
     local domain="$1"
-    local log_dir="/var/www/${domain}/logs"
+    local log_dir="${_WEB_ROOT}/${domain}/logs"
     local pid_check reload_cmd
     if [[ "${ST_WEBSERVER:-apache}" == "nginx" ]]; then
         pid_check="/var/run/nginx.pid"
@@ -158,16 +158,20 @@ remove_logrotate() {
 # DOMAIN DIRECTORIES
 # =============================================================================
 
-# Fail if a logs directory holds anything but regular files and directories. The
-# webserver opens these files as root, so a link would redirect its writes.
+# Only regular files with a single name, and directories that only root can
+# modify, are expected in a logs directory. Fails and lists everything else.
 check_log_entries() {
     local logs_dir="$1"
     local unsafe
 
-    unsafe=$(find "$logs_dir" -mindepth 1 -maxdepth 1 ! -type f ! -type d) || return 1
+    unsafe=$(find "$logs_dir" -mindepth 1 \( \
+        \( ! -type f ! -type d \) \
+        -o \( -type d \( ! -user 0 -o -perm /022 \) \) \
+        -o \( -type f -links +1 \) \
+        \)) || return 1
     [[ -z "$unsafe" ]] && return 0
 
-    log_error "Links or special files found in $logs_dir. Inspect and remove them before the webserver reloads:"
+    log_error "Unexpected entries in $logs_dir. Inspect and remove them before the webserver reloads:"
     local entry
     while IFS= read -r entry; do
         printf '  %q\n' "$entry" >&2
@@ -181,6 +185,7 @@ prepare_logs_dir() {
     local domain_dir="${_WEB_ROOT}/${domain}"
     local logs_dir="${domain_dir}/logs"
 
+    require_root_controlled_path "$_WEB_ROOT" || return 1
     if ! require_root_controlled_path "$domain_dir"; then
         log_error "To repair an existing domain run: server-tools vhost harden --domain $domain"
         return 1
@@ -190,10 +195,26 @@ prepare_logs_dir() {
         return 1
     fi
 
-    (umask 022 && mkdir -p "$logs_dir") || return 1
-    chown -h root:root "$logs_dir" || return 1
-    chmod 755 "$logs_dir" || return 1
+    # An existing directory keeps its group and any stricter mode
+    local mode="go-w"
+    if [[ ! -d "$logs_dir" ]]; then
+        (umask 022 && mkdir -p "$logs_dir") || return 1
+        mode="755"
+    fi
+    chown -h root "$logs_dir" || return 1
+    chmod "$mode" "$logs_dir" || return 1
     check_log_entries "$logs_dir"
+}
+
+# Hand existing log files to root, so the webserver user can no longer change them
+secure_log_files() {
+    local logs_dir="$1"
+    local file
+
+    while IFS= read -r -d '' file; do
+        chown -h root:adm "$file" || return 1
+        chmod 640 "$file" || return 1
+    done < <(find "$logs_dir" -mindepth 1 -maxdepth 1 -type f -links 1 -print0)
 }
 
 # Create a DocumentRoot. Only an empty directory that nobody but root can modify
@@ -202,6 +223,11 @@ prepare_docroot() {
     local docroot="$1"
     local domain="$2"
     local no_welcome="${3:-false}"
+
+    # Without a trailing slash a link is recognised as a link
+    while [[ "$docroot" == */ && "$docroot" != "/" ]]; do
+        docroot="${docroot%/}"
+    done
 
     if [[ ! -e "$docroot" && ! -L "$docroot" ]]; then
         if ! require_root_controlled_path "$docroot"; then
@@ -217,7 +243,7 @@ prepare_docroot() {
     fi
 
     local content
-    if ! require_root_controlled_path "$docroot" 2>/dev/null; then
+    if [[ -L "$docroot" ]] || ! require_root_controlled_path "$docroot" 2>/dev/null; then
         log_info "Keeping the existing DocumentRoot unchanged: $docroot"
         return 0
     fi
@@ -237,10 +263,17 @@ prepare_docroot() {
     chown -h www-data:www-data "$docroot"
 }
 
+# Owner, group and mode of a path, for reporting
+describe_ownership() {
+    stat -c '%U:%G %a' "$1" 2>/dev/null || echo "unknown"
+}
+
 # Take the domain and logs directories of an existing domain back to root and
-# rewrite its logrotate config
+# rewrite its logrotate config. Groups are kept. With dry_run=true it only
+# reports what would change.
 harden_domain_dirs() {
     local domain="$1"
+    local dry_run="${2:-false}"
 
     validate_input "$domain" "domain" || return 1
 
@@ -253,8 +286,31 @@ harden_domain_dirs() {
     fi
     require_root_controlled_path "$_WEB_ROOT" || return 1
 
+    local domain_before logs_before=""
+    domain_before=$(describe_ownership "$domain_dir")
+    log_info "$domain_dir (now $domain_before): owner becomes root, group/other write access is removed"
+    if [[ -d "$logs_dir" && ! -L "$logs_dir" ]]; then
+        logs_before=$(describe_ownership "$logs_dir")
+        log_info "$logs_dir (now $logs_before): same, and the log files in it become root:adm 640"
+    fi
+
+    if [[ "$dry_run" == "true" ]]; then
+        if [[ -L "$logs_dir" ]]; then
+            log_error "Logs directory is a symlink. Inspect and remove it: $logs_dir"
+            return 1
+        fi
+        [[ ! -d "$logs_dir" ]] || check_log_entries "$logs_dir"
+        return
+    fi
+
+    if [[ "$(path_owner_uid "$domain_dir")" != "0" ]]; then
+        confirm "$domain_dir belongs to another account, which loses its owner access. Continue?" || return 1
+    fi
+
+    audit_log "INFO" "Hardening $domain_dir (was $domain_before) and logs (was ${logs_before:-none})"
+
     # Parent first: afterwards nobody can swap the logs directory
-    chown -h root:root "$domain_dir" || return 1
+    chown -h root "$domain_dir" || return 1
     chmod go-w "$domain_dir" || return 1
 
     if [[ -L "$logs_dir" ]]; then
@@ -264,9 +320,10 @@ harden_domain_dirs() {
 
     local result=0
     if [[ -d "$logs_dir" ]]; then
-        chown -h root:root "$logs_dir" || return 1
+        chown -h root "$logs_dir" || return 1
         chmod go-w "$logs_dir" || return 1
         check_log_entries "$logs_dir" || result=1
+        secure_log_files "$logs_dir" || return 1
     fi
 
     if [[ -f "${_LOGROTATE_DIR}/vhost-${domain}" ]]; then
@@ -280,24 +337,36 @@ harden_domain_dirs() {
     return "$result"
 }
 
-# Harden every domain below the web root that has a logs directory
+# True if server-tools set up a logrotate config or a vhost for this name
+is_managed_domain() {
+    [[ -f "${_LOGROTATE_DIR}/vhost-${1}" ]] || _ws_dispatch vhost_exists "$1"
+}
+
+# Harden every managed domain below the web root that has a logs directory
 harden_all_domains() {
+    local dry_run="${1:-false}"
     local dir domain
     local found=0 failed=0
 
     for dir in "$_WEB_ROOT"/*/; do
         domain=$(basename "$dir")
         [[ -e "${_WEB_ROOT}/${domain}/logs" || -L "${_WEB_ROOT}/${domain}/logs" ]] || continue
+        if ! is_managed_domain "$domain"; then
+            log_info "Skipping ${_WEB_ROOT}/${domain}: no vhost managed here (use: vhost harden --domain <domain>)"
+            continue
+        fi
         found=1
         if ! validate_input "$domain" "domain" 2>/dev/null; then
             log_warn "Skipping directory that is not a domain name: ${_WEB_ROOT}/${domain}"
             failed=1
             continue
         fi
-        harden_domain_dirs "$domain" || failed=1
+        harden_domain_dirs "$domain" "$dry_run" || failed=1
     done
 
-    [[ $found -eq 0 ]] && log_info "No domains with a logs directory found in $_WEB_ROOT"
+    if [[ $found -eq 0 ]]; then
+        log_info "No managed domains with a logs directory found in $_WEB_ROOT"
+    fi
     return "$failed"
 }
 
@@ -340,23 +409,24 @@ create_vhost() {
         validate_input "$php_version" "php_version" || return 1
 
         # Check PHP-FPM socket
-        if [[ ! -S "/run/php/php${php_version}-fpm.sock" ]]; then
+        if ! php_fpm_available "$php_version"; then
             log_error "PHP ${php_version} FPM is not installed or not running"
             log_info "Installed PHP versions: $(detect_php_versions)"
             return 1
         fi
     fi
 
-    # Check for existing vhost. --yes alone must not replace a configuration.
+    # Check for existing vhost. Only --force replaces it without a person answering.
     if _ws_dispatch vhost_exists "$domain"; then
         log_warn "Virtual host for '$domain' already exists"
         if [[ "$force" != "true" ]]; then
-            if [[ "${ST_AUTO_CONFIRM:-}" == "true" ]]; then
+            if [[ "${ST_AUTO_CONFIRM:-}" == "true" ]] || ! stdin_is_terminal; then
                 log_error "Not overwriting the existing configuration. Use --force to replace it."
                 return 1
             fi
             confirm "Overwrite existing configuration?" || return 1
         fi
+        backup_before_delete "$(_ws_dispatch vhost_config_path "$domain")" "vhost_${domain}" || return 1
     fi
 
     # Proxy mode: no DocumentRoot needed, only logs directory
@@ -383,7 +453,7 @@ create_vhost() {
         # Determine document root
         local docroot
         if [[ -z "$custom_docroot" ]]; then
-            docroot="/var/www/${domain}/html"
+            docroot="${_WEB_ROOT}/${domain}/html"
         else
             validate_input "$custom_docroot" "path" || return 1
             docroot="$custom_docroot"
@@ -443,7 +513,7 @@ delete_vhost() {
     # Block deletion if a domain user is assigned
     if command_exists getent; then
         local domain_user
-        domain_user=$(getent passwd | awk -F: -v home="/var/www/${domain}" '$6 == home && $3 >= 1000 { print $1; exit }')
+        domain_user=$(getent passwd | awk -F: -v home="${_WEB_ROOT}/${domain}" '$6 == home && $3 >= 1000 { print $1; exit }')
         if [[ -n "$domain_user" ]]; then
             log_error "Domain '$domain' has assigned user '$domain_user'."
             log_error "Delete user first: server-tools user delete --username $domain_user"
@@ -488,12 +558,12 @@ delete_vhost() {
 
     # Optionally remove DocumentRoot
     if [[ -n "$docroot" ]] && [[ -d "$(dirname "$docroot")" ]]; then
-        if confirm "Also delete DocumentRoot (/var/www/${domain})?"; then
-            if [[ "/var/www/${domain}" =~ ^/var/www/ ]]; then
-                rm -rf "/var/www/${domain}"
+        if confirm "Also delete DocumentRoot (${_WEB_ROOT}/${domain})?"; then
+            if [[ "${_WEB_ROOT}/${domain}" == "${_WEB_ROOT}/"* ]]; then
+                rm -rf "${_WEB_ROOT:?}/${domain:?}"
                 log_info "DocumentRoot deleted"
             else
-                log_warn "DocumentRoot outside /var/www/ - not deleted for safety"
+                log_warn "DocumentRoot outside ${_WEB_ROOT}/ - not deleted for safety"
             fi
         fi
     fi
@@ -641,7 +711,7 @@ change_php_version() {
         return 1
     fi
 
-    if [[ ! -S "/run/php/php${php_version}-fpm.sock" ]]; then
+    if ! php_fpm_available "$php_version"; then
         log_error "PHP ${php_version} FPM is not installed or not running"
         return 1
     fi

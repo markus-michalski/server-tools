@@ -59,7 +59,7 @@ OPTIONS:
   --help, -h                Show this help
 
 GLOBAL FLAGS:
-  --yes, -y                 Auto-confirm prompts
+  --yes, -y                 Auto-confirm prompts (replacing a vhost needs --force)
   --quiet, -q               Reduce output
 
 EXAMPLES:

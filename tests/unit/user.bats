@@ -17,13 +17,17 @@ setup() {
 
     HOME_DIR="${TEST_TMPDIR}/home"
     mkdir -p "$HOME_DIR"
-    is_root_controlled_dir() { [[ -d "$1" && ! -L "$1" ]]; }
-    chown() { :; }
-    # Record every command that would run with the user's privileges
+    # The home directory is root's; .ssh stands for a directory the user owns.
+    # A marker file named .untrusted makes any directory count as modifiable.
+    is_root_controlled_dir() { [[ -d "$1" && ! -L "$1" && "$1" != */.ssh && ! -e "$1/.untrusted" ]]; }
+    path_owner_uid() { echo 0; }
+    id() { echo 1001; }
+    # Record root's ownership changes and every command run as the user
+    chown() { echo "root: chown $*" >>"${TEST_TMPDIR}/commands.log"; }
     run_as_user() {
         local user="$1"
         shift
-        echo "as ${user}: $1" >>"${TEST_TMPDIR}/as-user.log"
+        echo "as ${user}: $1" >>"${TEST_TMPDIR}/commands.log"
         "$@"
     }
     linux_user_exists() { return 0; }
@@ -31,15 +35,80 @@ setup() {
     getent() { echo "dev1:x:1001:1001::${HOME_DIR}:/bin/bash"; }
 }
 
+existing_keys() {
+    mkdir -p "${HOME_DIR}/.ssh"
+    printf '%s\n' "ssh-ed25519 AAAAexisting old@host" >"${HOME_DIR}/.ssh/authorized_keys"
+}
+
+# Stubs for create_domain_user up to the point where it would call useradd
+stub_domain_user_creation() {
+    _WEB_ROOT="${TEST_TMPDIR}/www"
+    mkdir -p "${_WEB_ROOT}/example.com/html" "${_WEB_ROOT}/example.com/logs"
+    linux_user_exists() { return 1; }
+    # "getent passwd" lists no domain users, "getent passwd <name>" finds nobody
+    getent() { [[ $# -eq 1 ]]; }
+    check_acl_support() { return 0; }
+    apache_vhost_exists() { return 0; }
+    useradd() { echo "useradd $*" >>"${TEST_TMPDIR}/commands.log"; return 1; }
+}
+
 teardown() {
     [[ -d "${TEST_TMPDIR:-}" ]] && rm -rf "$TEST_TMPDIR"
 }
 
-@test "create_ssh_dir creates .ssh and an empty authorized_keys as the user" {
+@test "create_ssh_dir hands only the directory to the user and creates the key file as the user" {
     run create_ssh_dir "dev1" "$HOME_DIR"
     assert_success
     assert_file_exists "${HOME_DIR}/.ssh/authorized_keys"
-    assert_file_contains "${TEST_TMPDIR}/as-user.log" "as dev1"
+    run cat "${TEST_TMPDIR}/commands.log"
+    assert_line --index 0 "root: chown -h dev1:dev1 ${HOME_DIR}/.ssh"
+    assert_line --index 1 "as dev1: sh"
+    assert_equal "${#lines[@]}" 2
+}
+
+@test "create_ssh_dir keeps existing keys" {
+    existing_keys
+    run create_ssh_dir "dev1" "$HOME_DIR"
+    assert_success
+    run cat "${HOME_DIR}/.ssh/authorized_keys"
+    assert_output "ssh-ed25519 AAAAexisting old@host"
+}
+
+@test "create_ssh_dir sets modes 700 and 600" {
+    run create_ssh_dir "dev1" "$HOME_DIR"
+    assert_success
+    probe="${TEST_TMPDIR}/probe"
+    touch "$probe"
+    chmod 600 "$probe"
+    [[ "$(stat -c %a "$probe")" == "600" ]] || skip "filesystem ignores chmod"
+    run stat -c %a "${HOME_DIR}/.ssh" "${HOME_DIR}/.ssh/authorized_keys"
+    assert_line --index 0 "700"
+    assert_line --index 1 "600"
+}
+
+@test "create_ssh_dir hands over a key file that root put into a root-only directory" {
+    existing_keys
+    is_root_controlled_dir() { [[ -d "$1" && ! -L "$1" ]]; }
+    run create_ssh_dir "dev1" "$HOME_DIR"
+    assert_success
+    run cat "${TEST_TMPDIR}/commands.log"
+    assert_line --index 0 "root: chown -h dev1:dev1 ${HOME_DIR}/.ssh/authorized_keys"
+}
+
+@test "create_ssh_dir refuses a .ssh directory of another account" {
+    existing_keys
+    path_owner_uid() { echo 33; }
+    run create_ssh_dir "dev1" "$HOME_DIR"
+    assert_failure
+    assert_output --partial "another account"
+    assert_not_exists "${TEST_TMPDIR}/commands.log"
+}
+
+@test "create_ssh_dir refuses a key file that is not a regular file" {
+    mkdir -p "${HOME_DIR}/.ssh/authorized_keys"
+    run create_ssh_dir "dev1" "$HOME_DIR"
+    assert_failure
+    assert_output --partial "regular file"
 }
 
 @test "create_ssh_dir refuses a home directory others can modify" {
@@ -71,7 +140,70 @@ teardown() {
     run add_ssh_key "dev1" "$KEY"
     assert_success
     assert_file_contains "${HOME_DIR}/.ssh/authorized_keys" "ssh-ed25519"
-    assert_file_contains "${TEST_TMPDIR}/as-user.log" "as dev1"
+    run cat "${TEST_TMPDIR}/commands.log"
+    assert_output "as dev1: sh"
+}
+
+@test "add_ssh_key starts a new line when the file does not end with one" {
+    mkdir -p "${HOME_DIR}/.ssh"
+    printf '%s' "ssh-ed25519 AAAAexisting old@host" >"${HOME_DIR}/.ssh/authorized_keys"
+    run add_ssh_key "dev1" "$KEY"
+    assert_success
+    run cat "${HOME_DIR}/.ssh/authorized_keys"
+    assert_line --index 0 "ssh-ed25519 AAAAexisting old@host"
+    assert_line --index 1 "$KEY"
+}
+
+@test "add_ssh_key refuses a key file that is not a regular file" {
+    mkdir -p "${HOME_DIR}/.ssh/authorized_keys"
+    run add_ssh_key "dev1" "$KEY"
+    assert_failure
+}
+
+@test "add_ssh_key stops when the .ssh directory cannot be set up" {
+    mkdir -p "${HOME_DIR}/.ssh"
+    touch "${HOME_DIR}/.untrusted"
+    run add_ssh_key "dev1" "$KEY"
+    assert_failure
+    assert_not_exists "${HOME_DIR}/.ssh/authorized_keys"
+    assert_not_exists "${TEST_TMPDIR}/commands.log"
+}
+
+@test "create_domain_user does not create a user for a domain others can modify" {
+    stub_domain_user_creation
+    touch "${_WEB_ROOT}/example.com/.untrusted"
+    run create_domain_user "example.com" "dev1"
+    assert_failure
+    assert_output --partial "vhost harden --domain example.com"
+    assert_not_exists "${TEST_TMPDIR}/commands.log"
+}
+
+@test "create_domain_user checks the logs directory too" {
+    stub_domain_user_creation
+    touch "${_WEB_ROOT}/example.com/logs/.untrusted"
+    run create_domain_user "example.com" "dev1"
+    assert_failure
+    assert_output --partial "vhost harden --domain example.com"
+    assert_not_exists "${TEST_TMPDIR}/commands.log"
+}
+
+@test "create_domain_user refuses a symlinked html directory" {
+    stub_domain_user_creation
+    rmdir "${_WEB_ROOT}/example.com/html"
+    mkdir "${TEST_TMPDIR}/elsewhere"
+    ln -s "${TEST_TMPDIR}/elsewhere" "${_WEB_ROOT}/example.com/html"
+    [[ -L "${_WEB_ROOT}/example.com/html" ]] || skip "filesystem has no symlink support"
+    run create_domain_user "example.com" "dev1"
+    assert_failure
+    assert_output --partial "symlink"
+    assert_not_exists "${TEST_TMPDIR}/commands.log"
+}
+
+@test "create_domain_user reaches useradd for a clean domain" {
+    stub_domain_user_creation
+    run create_domain_user "example.com" "dev1"
+    assert_failure
+    assert_file_contains "${TEST_TMPDIR}/commands.log" "useradd"
 }
 
 @test "add_ssh_key does not touch the key file as root" {

@@ -19,23 +19,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Nothing yet
 
 ### Fixed
-- The log viewer now follows `ST_WEBSERVER` (#28): with `nginx`, the log
-  commands, menu entries and `logs search` read the Nginx logs instead of
-  Apache paths that do not exist on an Nginx host. New `logs webserver` /
-  `logs webserver-errors` actions (`apache` / `apache-errors` stay as aliases)
-  and a new `ST_NGINX_LOG_DIR` setting (default `/var/log/nginx`)
-- `server-tools status` / the "System Status" menu entry now follow `ST_WEBSERVER`:
-  with `nginx` it checks the `nginx` service and shows the Nginx version
-  instead of reporting `apache2 not installed` and never mentioning Nginx
-- `server-tools status` (menu entry 9, "System Status") no longer aborts at
-  the first service that isn't running: `check_service` returns 1 for stopped
-  or missing services, which killed the whole display under the entry point's
-  `set -e` and dropped the user back to the shell; the screen is also only
-  cleared on a real terminal now, so `status` works over `ssh host ...`, cron
-  and CI instead of exiting before printing anything
+- Nothing yet
 
 ### Security
 - Nothing yet
+
+## [3.0.0] - 2026-12-01
+
+### Fixed
+- harden root file operations inside domain directories (#66)
+- search per-domain error and access logs (#30) (#31)
+- follow ST_WEBSERVER in the log viewer (#28) (#29)
+- follow ST_WEBSERVER for the webserver service and version (#27)
+- don't abort the status display on a stopped service (#26)
 
 ## [2.5.1] - 2026-10-06
 
@@ -161,7 +157,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Interactive menu system
 - Single-file architecture
 
-[Unreleased]: https://github.com/markus-michalski/server-tools-v2/compare/v2.5.1...HEAD
+[Unreleased]: https://github.com/markus-michalski/server-tools-v2/compare/v3.0.0...HEAD
 [2.0.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.0.0
 [2.1.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.1.0
 [2.1.1]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.1.1
@@ -173,3 +169,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 [2.4.1]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.4.1
 [2.5.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.5.0
 [2.5.1]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.5.1
+[3.0.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v3.0.0

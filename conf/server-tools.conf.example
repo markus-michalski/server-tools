@@ -84,7 +84,8 @@
 
 # --- Features ---
 
-# Automatically backup configs before deletion
+# Back up files before they are deleted or replaced (e.g. vhost and logrotate
+# configs)
 #ST_AUTO_BACKUP=true
 
 # Backup retention in days (cleanup removes older backups)

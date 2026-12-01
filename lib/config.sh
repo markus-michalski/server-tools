@@ -87,6 +87,15 @@ ST_PROXY_PRESERVE_HOST="${ST_PROXY_PRESERVE_HOST:-true}"
 
 # --- Functions ---
 
+# Global log directory of the active webserver backend ($ST_WEBSERVER)
+webserver_log_dir() {
+    if [[ "${ST_WEBSERVER:-apache}" == "nginx" ]]; then
+        echo "$ST_NGINX_LOG_DIR"
+    else
+        echo "$ST_APACHE_LOG_DIR"
+    fi
+}
+
 # Load configuration from file
 load_config() {
     local config_file="${ST_CONFIG_FILE}"

@@ -27,14 +27,15 @@ A modular Bash toolkit for managing MySQL databases, Apache virtual hosts, Let's
 ### Quick Install
 
 ```bash
-git clone https://github.com/markusmichalski/server-tools-v2.git
+git clone https://github.com/markus-michalski/server-tools-v2.git
 cd server-tools-v2
 git checkout "$(git tag -l 'v*' | sort -V | tail -1)"
 sudo ./bin/server-tools install
 ```
 
 > **Note:** Always check out the latest release tag. The `main` branch may contain untested changes.
-> Available releases: [GitHub Releases](https://github.com/markusmichalski/server-tools-v2/releases)
+> Available releases: [release tags](https://github.com/markus-michalski/server-tools-v2/tags),
+> changes: [CHANGELOG.md](CHANGELOG.md)
 
 This installs:
 - Libraries to `/usr/local/lib/server-tools/`
@@ -73,7 +74,7 @@ the audit log are left in place -- remove them manually if no longer needed.
 ### Manual Usage (without install)
 
 ```bash
-git clone https://github.com/markusmichalski/server-tools-v2.git
+git clone https://github.com/markus-michalski/server-tools-v2.git
 cd server-tools-v2
 git checkout "$(git tag -l 'v*' | sort -V | tail -1)"
 sudo ./bin/server-tools
@@ -114,7 +115,7 @@ Key settings:
 | `ST_DEFAULT_PHP_VERSION` | `8.3` | Default PHP version for new vHosts |
 | `ST_CERTBOT_EMAIL` | `admin@example.com` | Default email for Let's Encrypt |
 | `ST_PASSWORD_LENGTH` | `25` | Generated password length |
-| `ST_AUTO_BACKUP` | `true` | Auto-backup before destructive operations |
+| `ST_AUTO_BACKUP` | `true` | Back up files before they are deleted or replaced |
 | `ST_AUDIT_LOGGING` | `true` | Enable security audit logging |
 
 See [conf/server-tools.conf.example](conf/server-tools.conf.example) for all options.
@@ -188,13 +189,21 @@ brings existing domains to this layout:
   owner access; you are asked before this happens.
 - Existing log files become `root:adm` with mode `640` (`vhost create` does the
   same for a domain it is run on).
-- The domain's logrotate configuration is rewritten.
+- The domain's logrotate configuration is rewritten from the template. If it
+  differs, the previous version is saved in `ST_BACKUP_DIR` before anything is
+  changed, unless `ST_AUTO_BACKUP` is off. If that fails, the domain is left as
+  it is. `vhost create` saves a differing configuration the same way.
 - It fails and lists unexpected entries in a logs directory (anything but plain
   files, and directories only root can modify). Inspect and remove them before
   the webserver reloads.
+- It warns if accounts other than root can modify the webserver's own log
+  directory (`ST_APACHE_LOG_DIR` or `ST_NGINX_LOG_DIR`), or if that directory is
+  a symlink. It is left unchanged.
 
 `--all` covers domains with a vhost or logrotate configuration and skips other
-directories. `--dry-run` only reports.
+directories. `--dry-run` only reports, including which logrotate configurations
+get rewritten. If other accounts can modify `/var/www`, it still shows the
+preview, while a real run stops before changing anything.
 
 Applications can no longer create files in `logs/` or change them; point
 application logs to a directory of their own. Nginx is an exception for existing

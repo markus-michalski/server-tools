@@ -49,10 +49,44 @@ test_old_layout() {
     printf '%s/logs/*.log {\n    weekly\n    create 640 www-data www-data\n}\n' "$dir" \
         >"/etc/logrotate.d/vhost-${OLD}"
 
-    "$ST" vhost harden --all --dry-run
+    local report
+    report=$("$ST" vhost harden --all --dry-run 2>&1) || fail "dry run failed: $report"
+    grep -qF "vhost-${OLD}: gets rewritten" <<<"$report" || fail "dry run does not announce the logrotate rewrite"
     assert_stat "${dir}/logs" "www-data:www-data 755"
 
+    step "a web root others can modify: preview only, and no changes"
+    # Restored on failure too, so that one failed check does not cause others
+    trap 'chmod g-w /var/www /var/log/apache2' EXIT
+    chmod g+w /var/www
+    if report=$("$ST" vhost harden --all --dry-run 2>&1); then
+        fail "dry run accepted a group-writable web root"
+    fi
+    grep -qF "/var/www (now root:root 775)" <<<"$report" || fail "error does not name the current permissions: $report"
+    grep -qF "${dir}/logs (now " <<<"$report" || fail "dry run shows no preview: $report"
+    if "$ST" vhost harden --all; then
+        fail "harden accepted a group-writable web root"
+    fi
+    assert_stat "${dir}/logs" "www-data:www-data 755"
+    grep -q "create 640 www-data www-data" "/etc/logrotate.d/vhost-${OLD}" \
+        || fail "a refused run changed the logrotate config"
+    chmod g-w /var/www
+
+    step "warn about a webserver log directory others can modify"
+    chmod g+w /var/log/apache2
+    report=$("$ST" vhost harden --all --dry-run 2>&1) || fail "dry run failed: $report"
+    grep -qF "webserver log directory: /var/log/apache2" <<<"$report" || fail "no warning: $report"
+    chmod g-w /var/log/apache2
+    trap - EXIT
+    report=$("$ST" vhost harden --all --dry-run 2>&1) || fail "dry run failed: $report"
+    if grep -qF "webserver log directory" <<<"$report"; then
+        fail "warning for the default log directory: $report"
+    fi
+
     "$ST" vhost harden --all
+    local previous
+    previous=$(tar -xzOf /root/server-tools-backups/logrotate_"${OLD}"_*.tar.gz) \
+        || fail "no copy of the previous logrotate config"
+    grep -q "create 640 www-data www-data" <<<"$previous" || fail "the copy is not the previous config"
     assert_owner "$dir" root
     assert_owner "${dir}/logs" root
     assert_stat "${dir}/logs/access.log" "root:adm 640"

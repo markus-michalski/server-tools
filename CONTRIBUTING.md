@@ -3,7 +3,7 @@
 ## Development Setup
 
 ```bash
-git clone https://github.com/markusmichalski/server-tools-v2.git
+git clone https://github.com/markus-michalski/server-tools-v2.git
 cd server-tools-v2
 make setup-tests    # Install BATS test framework
 make test           # Run tests

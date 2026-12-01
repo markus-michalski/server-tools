@@ -128,14 +128,47 @@ ${log_dir}/*.log {
 LOGROTATEEOF
 }
 
-# Setup logrotate for a domain
+# True if an existing logrotate config differs from what setup_logrotate writes
+logrotate_config_differs() {
+    local domain="$1"
+    local config_file="${_LOGROTATE_DIR}/vhost-${domain}"
+
+    [[ -f "$config_file" && ! -L "$config_file" ]] || return 1
+    [[ "$(<"$config_file")" != "$(generate_logrotate_config "$domain")" ]]
+}
+
+# Fails for a symlinked logrotate config, which safe_write_file refuses to write
+require_replaceable_logrotate_config() {
+    local config_file="${_LOGROTATE_DIR}/vhost-${1}"
+
+    [[ -L "$config_file" && -f "$config_file" ]] || return 0
+    log_error "Logrotate config is a symlink and cannot be rewritten: $config_file"
+    return 1
+}
+
+# Keep a copy of a logrotate config that is about to be replaced by a different
+# one, unless auto-backup is off
+backup_logrotate_config() {
+    local domain="$1"
+
+    [[ "$ST_AUTO_BACKUP" == "true" ]] || return 0
+    logrotate_config_differs "$domain" || return 0
+    create_backup "${_LOGROTATE_DIR}/vhost-${domain}" "logrotate_${domain}"
+}
+
+# Setup logrotate for a domain. A differing config is backed up first, unless the
+# caller has already done that (backed_up=true).
 setup_logrotate() {
     local domain="$1"
+    local backed_up="${2:-false}"
 
     validate_input "$domain" "domain" || return 1
 
     local config
     config=$(generate_logrotate_config "$domain")
+    if [[ "$backed_up" != "true" ]]; then
+        backup_logrotate_config "$domain" || return 1
+    fi
     safe_write_file "${_LOGROTATE_DIR}/vhost-${domain}" "$config" 644 || return 1
 
     audit_log "INFO" "Logrotate: created config for $domain"
@@ -265,17 +298,59 @@ prepare_docroot() {
     chown -h www-data:www-data "$docroot"
 }
 
-# Owner, group and mode of a path, for reporting
-describe_ownership() {
-    stat -c '%U:%G %a' "$1" 2>/dev/null || echo "unknown"
+# The webserver opens its own logs as root, so only root should be able to modify
+# their directory. This is only reported: other software may rely on the setting.
+warn_webserver_log_dir() {
+    local log_dir target
+    log_dir=$(webserver_log_dir)
+    # Without a trailing slash a link is recognised as a link
+    while [[ "$log_dir" == */ && "$log_dir" != "/" ]]; do
+        log_dir="${log_dir%/}"
+    done
+
+    [[ -d "$log_dir" ]] || return 0
+    target=$(readlink -f "$log_dir") || return 0
+    # Whoever controls the path to a link can redirect it. The parents are not
+    # checked here: Ubuntu ships /var/log writable for a system group.
+    if [[ -L "$log_dir" ]]; then
+        log_warn "The webserver log directory is a symlink: $log_dir. Check who controls the path to $target"
+    fi
+    is_root_controlled_dir "$target" && return 0
+
+    log_warn "Accounts other than root can modify the webserver log directory: $log_dir (now $(describe_ownership "$target"))"
+    log_warn "It is left unchanged. Find out why, then restrict it (chown root <dir>; chmod go-w <dir>)."
+}
+
+# Checks that concern the server as a whole, made once per harden run. Fails if
+# others can modify the web root.
+check_harden_prerequisites() {
+    warn_webserver_log_dir
+    require_root_controlled_path "$_WEB_ROOT"
+}
+
+# For a dry run: say what happens to the logrotate config of a domain
+report_logrotate_change() {
+    local domain="$1"
+    local config_file="${_LOGROTATE_DIR}/vhost-${domain}"
+
+    require_replaceable_logrotate_config "$domain" || return 1
+    logrotate_config_differs "$domain" || return 0
+
+    if [[ "$ST_AUTO_BACKUP" == "true" ]]; then
+        log_info "$config_file: gets rewritten from the template, the current version is saved in $ST_BACKUP_DIR"
+    else
+        log_warn "$config_file: gets rewritten from the template, no copy is kept (auto-backup is off)"
+    fi
 }
 
 # Take the domain and logs directories of an existing domain back to root and
 # rewrite its logrotate config. Groups are kept. With dry_run=true it only
-# reports what would change.
+# reports what would change. prerequisites_checked=true skips the server-wide
+# checks the caller has already made.
 harden_domain_dirs() {
     local domain="$1"
     local dry_run="${2:-false}"
+    local prerequisites_checked="${3:-false}"
 
     validate_input "$domain" "domain" || return 1
 
@@ -286,7 +361,12 @@ harden_domain_dirs() {
         log_error "Domain directory does not exist or is a symlink: $domain_dir"
         return 1
     fi
-    require_root_controlled_path "$_WEB_ROOT" || return 1
+    local result=0
+    if [[ "$prerequisites_checked" != "true" ]] && ! check_harden_prerequisites; then
+        # A dry run changes nothing, so it can still show what is to be done
+        [[ "$dry_run" == "true" ]] || return 1
+        result=1
+    fi
 
     local domain_before logs_before=""
     domain_before=$(describe_ownership "$domain_dir")
@@ -297,16 +377,23 @@ harden_domain_dirs() {
     fi
 
     if [[ "$dry_run" == "true" ]]; then
+        report_logrotate_change "$domain" || result=1
         if [[ -L "$logs_dir" ]]; then
             log_error "Logs directory is a symlink. Inspect and remove it: $logs_dir"
             return 1
         fi
-        [[ ! -d "$logs_dir" ]] || check_log_entries "$logs_dir"
-        return
+        [[ ! -d "$logs_dir" ]] || check_log_entries "$logs_dir" || result=1
+        return "$result"
     fi
 
     if [[ "$(path_owner_uid "$domain_dir")" != "0" ]]; then
         confirm "$domain_dir belongs to another account, which loses its owner access. Continue?" || return 1
+    fi
+
+    # Before the first change, so that a failure leaves the domain as it was
+    if ! require_replaceable_logrotate_config "$domain" || ! backup_logrotate_config "$domain"; then
+        log_error "Nothing was changed for '$domain'"
+        return 1
     fi
 
     audit_log "INFO" "Hardening $domain_dir (was $domain_before) and logs (was ${logs_before:-none})"
@@ -320,7 +407,6 @@ harden_domain_dirs() {
         return 1
     fi
 
-    local result=0
     if [[ -d "$logs_dir" ]]; then
         chown -h root "$logs_dir" || return 1
         chmod go-w "$logs_dir" || return 1
@@ -329,7 +415,7 @@ harden_domain_dirs() {
     fi
 
     if [[ -f "${_LOGROTATE_DIR}/vhost-${domain}" ]]; then
-        setup_logrotate "$domain" || return 1
+        setup_logrotate "$domain" "true" || return 1
     fi
 
     if [[ $result -eq 0 ]]; then
@@ -350,6 +436,11 @@ harden_all_domains() {
     local dir domain
     local found=0 failed=0
 
+    if ! check_harden_prerequisites; then
+        [[ "$dry_run" == "true" ]] || return 1
+        failed=1
+    fi
+
     for dir in "$_WEB_ROOT"/*/; do
         domain=$(basename "$dir")
         [[ -e "${_WEB_ROOT}/${domain}/logs" || -L "${_WEB_ROOT}/${domain}/logs" ]] || continue
@@ -363,7 +454,7 @@ harden_all_domains() {
             failed=1
             continue
         fi
-        harden_domain_dirs "$domain" "$dry_run" || failed=1
+        harden_domain_dirs "$domain" "$dry_run" "true" || failed=1
     done
 
     if [[ $found -eq 0 ]]; then

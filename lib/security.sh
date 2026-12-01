@@ -240,8 +240,13 @@ is_root_controlled_dir() {
     [[ "$owner" == "0" ]] && (((8#$mode & 8#022) == 0))
 }
 
+# Owner, group and mode of a path itself, for reporting
+describe_ownership() {
+    stat -c '%U:%G %a' "$1" 2>/dev/null || echo "unknown"
+}
+
 _reject_path() {
-    log_error "Not a directory that only root can modify: $1"
+    log_error "Not a directory that only root can modify: $1 (now $(describe_ownership "$1"))"
     log_error "It needs owner root and no group or other write access (chown root <dir>; chmod go-w <dir>)."
 }
 

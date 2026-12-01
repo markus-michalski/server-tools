@@ -987,7 +987,7 @@ setup_custom_logrotate() {
 
 # Number of saved copies of that config
 count_logrotate_backups() {
-    find "$ST_BACKUP_DIR" -name 'logrotate-example.com_*.tar.gz' | wc -l | tr -d ' '
+    find "$ST_BACKUP_DIR" -name 'logrotate_example.com_*.tar.gz' | wc -l | tr -d ' '
 }
 
 @test "harden_domain_dirs saves a changed logrotate config before rewriting it" {
@@ -995,7 +995,7 @@ count_logrotate_backups() {
     run harden_domain_dirs "example.com"
     assert_success
     assert_equal "$(count_logrotate_backups)" "1"
-    run tar -xzOf "$ST_BACKUP_DIR"/logrotate-example.com_*.tar.gz
+    run tar -xzOf "$ST_BACKUP_DIR"/logrotate_example.com_*.tar.gz
     assert_output "rotate 400 # local change"
     assert_file_contains "${_LOGROTATE_DIR}/vhost-example.com" "create 640 root adm"
 }
@@ -1009,14 +1009,51 @@ count_logrotate_backups() {
     assert_equal "$(count_logrotate_backups)" "0"
 }
 
-@test "harden_domain_dirs keeps the logrotate config when its backup fails" {
+@test "harden_domain_dirs changes nothing when the logrotate backup fails" {
     setup_custom_logrotate
     create_backup() { return 1; }
     ST_AUTO_CONFIRM=true run harden_domain_dirs "example.com"
     assert_failure
+    assert_output --partial "Nothing was changed for 'example.com'"
     refute_output --partial "are hardened"
+    assert_not_exists "${TEST_TMPDIR}/chown.log"
     run cat "${_LOGROTATE_DIR}/vhost-example.com"
     assert_output "rotate 400 # local change"
+}
+
+@test "create_vhost saves a changed logrotate config" {
+    setup_web_root
+    stub_webserver
+    echo "local" >"${_LOGROTATE_DIR}/vhost-site.example.com"
+    run create_php_vhost
+    assert_success
+    run find "$ST_BACKUP_DIR" -name 'logrotate_site.example.com_*'
+    assert_output --partial "logrotate_site.example.com_"
+}
+
+@test "create_vhost writes no vhost when the logrotate backup fails" {
+    setup_web_root
+    stub_webserver
+    echo "local" >"${_LOGROTATE_DIR}/vhost-site.example.com"
+    create_backup() { return 1; }
+    run create_php_vhost
+    assert_failure
+    assert_not_exists "${ST_APACHE_SITES_AVAILABLE}/site.example.com.conf"
+    assert_not_exists "${TEST_TMPDIR}/webserver.log"
+    run cat "${_LOGROTATE_DIR}/vhost-site.example.com"
+    assert_output "local"
+}
+
+@test "setup_logrotate refuses a symlinked config without copying it" {
+    setup_web_root
+    echo "elsewhere" >"${TEST_TMPDIR}/rotate"
+    ln -s "${TEST_TMPDIR}/rotate" "${_LOGROTATE_DIR}/vhost-example.com"
+    [[ -L "${_LOGROTATE_DIR}/vhost-example.com" ]] || skip "filesystem has no symlink support"
+    run setup_logrotate "example.com"
+    assert_failure
+    assert_equal "$(count_logrotate_backups)" "0"
+    run cat "${TEST_TMPDIR}/rotate"
+    assert_output "elsewhere"
 }
 
 @test "setup_logrotate rewrites without a copy when auto-backup is off" {
@@ -1064,7 +1101,7 @@ count_logrotate_backups() {
     [[ -L "${_LOGROTATE_DIR}/vhost-example.com" ]] || skip "filesystem has no symlink support"
     run harden_domain_dirs "example.com" "true"
     assert_failure
-    assert_output --partial "symlink"
+    assert_output --partial "Logrotate config is a symlink"
 }
 
 # --- web root check ---
@@ -1162,14 +1199,26 @@ count_logrotate_backups() {
     refute_output --partial "${ST_APACHE_LOG_DIR}"
 }
 
-@test "harden_domain_dirs checks the target of a linked webserver log directory" {
+@test "harden_domain_dirs reports a linked webserver log directory" {
     setup_web_root
     mkdir -p "${_WEB_ROOT}/example.com/logs" "${TEST_TMPDIR}/real-logs"
     ln -s "${TEST_TMPDIR}/real-logs" "$ST_APACHE_LOG_DIR"
     [[ -L "$ST_APACHE_LOG_DIR" ]] || skip "filesystem has no symlink support"
     run harden_domain_dirs "example.com"
     assert_success
-    refute_output --partial "webserver log directory"
+    assert_output --partial "webserver log directory is a symlink: ${ST_APACHE_LOG_DIR}"
+    refute_output --partial "can modify"
+}
+
+@test "harden_domain_dirs warns about a linked webserver log directory with an unsafe target" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/logs" "${TEST_TMPDIR}/real-logs"
+    touch "${TEST_TMPDIR}/real-logs/.untrusted"
+    ln -s "${TEST_TMPDIR}/real-logs" "$ST_APACHE_LOG_DIR"
+    [[ -L "$ST_APACHE_LOG_DIR" ]] || skip "filesystem has no symlink support"
+    run harden_domain_dirs "example.com"
+    assert_success
+    assert_output --partial "webserver log directory: ${ST_APACHE_LOG_DIR} (now "
 }
 
 @test "harden_all_domains warns about the webserver log directory once" {

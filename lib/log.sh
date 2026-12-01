@@ -58,15 +58,6 @@ grep_logfile() {
     grep -i -e "$pattern" -- "$file" 2>/dev/null | tail -n "$lines"
 }
 
-# Global log directory of the active webserver backend ($ST_WEBSERVER)
-_webserver_log_dir() {
-    if [[ "${ST_WEBSERVER:-apache}" == "nginx" ]]; then
-        echo "$ST_NGINX_LOG_DIR"
-    else
-        echo "$ST_APACHE_LOG_DIR"
-    fi
-}
-
 # Display name of the active webserver backend
 _webserver_label() {
     if [[ "${ST_WEBSERVER:-apache}" == "nginx" ]]; then
@@ -80,7 +71,7 @@ _webserver_label() {
 get_webserver_error_log() {
     local domain="${1:-}"
     local log_dir
-    log_dir=$(_webserver_log_dir)
+    log_dir=$(webserver_log_dir)
 
     if [[ -n "$domain" ]]; then
         # Domain-specific log (written by both the Apache and Nginx vhost templates)
@@ -107,7 +98,7 @@ get_webserver_error_log() {
 get_webserver_access_log() {
     local domain="${1:-}"
     local log_dir
-    log_dir=$(_webserver_log_dir)
+    log_dir=$(webserver_log_dir)
 
     if [[ -n "$domain" ]]; then
         local domain_log="${_WEB_ROOT}/${domain}/logs/access.log"
@@ -280,7 +271,7 @@ search_logs() {
 
     # Webserver error log (Apache or Nginx, per $ST_WEBSERVER)
     local webserver_error
-    webserver_error="$(_webserver_log_dir)/error.log"
+    webserver_error="$(webserver_log_dir)/error.log"
     if [[ -f "$webserver_error" ]]; then
         local results
         results=$(grep_logfile "$webserver_error" "$pattern" "$lines")

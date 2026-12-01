@@ -137,19 +137,30 @@ logrotate_config_differs() {
     [[ "$(<"$config_file")" != "$(generate_logrotate_config "$domain")" ]]
 }
 
-# Setup logrotate for a domain. A differing config is backed up first.
+# Keep a copy of a logrotate config that is about to be replaced by a different
+# one, unless auto-backup is off
+backup_logrotate_config() {
+    local domain="$1"
+
+    [[ "$ST_AUTO_BACKUP" == "true" ]] || return 0
+    logrotate_config_differs "$domain" || return 0
+    create_backup "${_LOGROTATE_DIR}/vhost-${domain}" "logrotate_${domain}"
+}
+
+# Setup logrotate for a domain. A differing config is backed up first, unless the
+# caller has already done that (backed_up=true).
 setup_logrotate() {
     local domain="$1"
+    local backed_up="${2:-false}"
 
     validate_input "$domain" "domain" || return 1
 
-    local config_file="${_LOGROTATE_DIR}/vhost-${domain}"
     local config
     config=$(generate_logrotate_config "$domain")
-    if [[ "$ST_AUTO_BACKUP" == "true" ]] && logrotate_config_differs "$domain"; then
-        create_backup "$config_file" "logrotate-${domain}" || return 1
+    if [[ "$backed_up" != "true" ]]; then
+        backup_logrotate_config "$domain" || return 1
     fi
-    safe_write_file "$config_file" "$config" 644 || return 1
+    safe_write_file "${_LOGROTATE_DIR}/vhost-${domain}" "$config" 644 || return 1
 
     audit_log "INFO" "Logrotate: created config for $domain"
     log_info "Logrotate configured for $domain"
@@ -281,12 +292,16 @@ prepare_docroot() {
 # The webserver opens its own logs as root, so only root should be able to modify
 # their directory. This is only reported: other software may rely on the setting.
 warn_webserver_log_dir() {
-    local log_dir="$ST_APACHE_LOG_DIR"
-    local target
-    [[ "${ST_WEBSERVER:-apache}" != "nginx" ]] || log_dir="$ST_NGINX_LOG_DIR"
+    local log_dir target
+    log_dir=$(webserver_log_dir)
 
     [[ -d "$log_dir" ]] || return 0
     target=$(readlink -f "$log_dir") || return 0
+    # Whoever controls the path to a link can redirect it. The parents are not
+    # checked here: Ubuntu ships /var/log writable for a system group.
+    if [[ -L "$log_dir" ]]; then
+        log_warn "The webserver log directory is a symlink: $log_dir. Check who controls the path to $target"
+    fi
     is_root_controlled_dir "$target" && return 0
 
     log_warn "Accounts other than root can modify the webserver log directory: $log_dir (now $(describe_ownership "$target"))"
@@ -365,6 +380,12 @@ harden_domain_dirs() {
         confirm "$domain_dir belongs to another account, which loses its owner access. Continue?" || return 1
     fi
 
+    # Before the first change, so that a failure leaves the domain as it was
+    if ! backup_logrotate_config "$domain"; then
+        log_error "Nothing was changed for '$domain'"
+        return 1
+    fi
+
     audit_log "INFO" "Hardening $domain_dir (was $domain_before) and logs (was ${logs_before:-none})"
 
     # Parent first: afterwards nobody can swap the logs directory
@@ -384,7 +405,7 @@ harden_domain_dirs() {
     fi
 
     if [[ -f "${_LOGROTATE_DIR}/vhost-${domain}" ]]; then
-        setup_logrotate "$domain" || return 1
+        setup_logrotate "$domain" "true" || return 1
     fi
 
     if [[ $result -eq 0 ]]; then

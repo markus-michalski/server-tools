@@ -115,7 +115,7 @@ Key settings:
 | `ST_DEFAULT_PHP_VERSION` | `8.3` | Default PHP version for new vHosts |
 | `ST_CERTBOT_EMAIL` | `admin@example.com` | Default email for Let's Encrypt |
 | `ST_PASSWORD_LENGTH` | `25` | Generated password length |
-| `ST_AUTO_BACKUP` | `true` | Auto-backup before destructive operations |
+| `ST_AUTO_BACKUP` | `true` | Back up files before they are deleted or replaced |
 | `ST_AUDIT_LOGGING` | `true` | Enable security audit logging |
 
 See [conf/server-tools.conf.example](conf/server-tools.conf.example) for all options.
@@ -190,14 +190,15 @@ brings existing domains to this layout:
 - Existing log files become `root:adm` with mode `640` (`vhost create` does the
   same for a domain it is run on).
 - The domain's logrotate configuration is rewritten from the template. If it
-  differs, the previous version is saved in `ST_BACKUP_DIR` first, unless
-  `ST_AUTO_BACKUP` is off (`vhost create` does the same).
+  differs, the previous version is saved in `ST_BACKUP_DIR` before anything is
+  changed, unless `ST_AUTO_BACKUP` is off. If that fails, the domain is left as
+  it is. `vhost create` saves a differing configuration the same way.
 - It fails and lists unexpected entries in a logs directory (anything but plain
   files, and directories only root can modify). Inspect and remove them before
   the webserver reloads.
 - It warns if accounts other than root can modify the webserver's own log
-  directory (`ST_APACHE_LOG_DIR` or `ST_NGINX_LOG_DIR`). That directory is left
-  unchanged.
+  directory (`ST_APACHE_LOG_DIR` or `ST_NGINX_LOG_DIR`), or if that directory is
+  a symlink. It is left unchanged.
 
 `--all` covers domains with a vhost or logrotate configuration and skips other
 directories. `--dry-run` only reports, including which logrotate configurations

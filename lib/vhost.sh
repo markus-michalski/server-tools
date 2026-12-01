@@ -137,6 +137,15 @@ logrotate_config_differs() {
     [[ "$(<"$config_file")" != "$(generate_logrotate_config "$domain")" ]]
 }
 
+# Fails for a symlinked logrotate config, which safe_write_file refuses to write
+require_replaceable_logrotate_config() {
+    local config_file="${_LOGROTATE_DIR}/vhost-${1}"
+
+    [[ -L "$config_file" && -f "$config_file" ]] || return 0
+    log_error "Logrotate config is a symlink and cannot be rewritten: $config_file"
+    return 1
+}
+
 # Keep a copy of a logrotate config that is about to be replaced by a different
 # one, unless auto-backup is off
 backup_logrotate_config() {
@@ -294,6 +303,10 @@ prepare_docroot() {
 warn_webserver_log_dir() {
     local log_dir target
     log_dir=$(webserver_log_dir)
+    # Without a trailing slash a link is recognised as a link
+    while [[ "$log_dir" == */ && "$log_dir" != "/" ]]; do
+        log_dir="${log_dir%/}"
+    done
 
     [[ -d "$log_dir" ]] || return 0
     target=$(readlink -f "$log_dir") || return 0
@@ -320,10 +333,7 @@ report_logrotate_change() {
     local domain="$1"
     local config_file="${_LOGROTATE_DIR}/vhost-${domain}"
 
-    if [[ -L "$config_file" && -f "$config_file" ]]; then
-        log_error "Logrotate config is a symlink and cannot be rewritten: $config_file"
-        return 1
-    fi
+    require_replaceable_logrotate_config "$domain" || return 1
     logrotate_config_differs "$domain" || return 0
 
     if [[ "$ST_AUTO_BACKUP" == "true" ]]; then
@@ -381,7 +391,7 @@ harden_domain_dirs() {
     fi
 
     # Before the first change, so that a failure leaves the domain as it was
-    if ! backup_logrotate_config "$domain"; then
+    if ! require_replaceable_logrotate_config "$domain" || ! backup_logrotate_config "$domain"; then
         log_error "Nothing was changed for '$domain'"
         return 1
     fi

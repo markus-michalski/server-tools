@@ -1044,6 +1044,19 @@ count_logrotate_backups() {
     assert_output "local"
 }
 
+@test "harden_domain_dirs changes nothing when the logrotate config is a symlink" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/logs"
+    echo "elsewhere" >"${TEST_TMPDIR}/rotate"
+    ln -s "${TEST_TMPDIR}/rotate" "${_LOGROTATE_DIR}/vhost-example.com"
+    [[ -L "${_LOGROTATE_DIR}/vhost-example.com" ]] || skip "filesystem has no symlink support"
+    run harden_domain_dirs "example.com"
+    assert_failure
+    assert_output --partial "Logrotate config is a symlink"
+    assert_output --partial "Nothing was changed for 'example.com'"
+    assert_not_exists "${TEST_TMPDIR}/chown.log"
+}
+
 @test "setup_logrotate refuses a symlinked config without copying it" {
     setup_web_root
     echo "elsewhere" >"${TEST_TMPDIR}/rotate"
@@ -1219,6 +1232,17 @@ count_logrotate_backups() {
     run harden_domain_dirs "example.com"
     assert_success
     assert_output --partial "webserver log directory: ${ST_APACHE_LOG_DIR} (now "
+}
+
+@test "harden_domain_dirs reports a linked webserver log directory written with a trailing slash" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/example.com/logs" "${TEST_TMPDIR}/real-logs"
+    ln -s "${TEST_TMPDIR}/real-logs" "$ST_APACHE_LOG_DIR"
+    [[ -L "$ST_APACHE_LOG_DIR" ]] || skip "filesystem has no symlink support"
+    ST_APACHE_LOG_DIR="${ST_APACHE_LOG_DIR}//"
+    run harden_domain_dirs "example.com"
+    assert_success
+    assert_output --partial "webserver log directory is a symlink"
 }
 
 @test "harden_all_domains warns about the webserver log directory once" {

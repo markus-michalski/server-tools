@@ -1,6 +1,6 @@
 #!/bin/bash
 # server-tools - Server administration toolkit
-# https://github.com/markusmichalski/server-tools-v2
+# https://github.com/markus-michalski/server-tools-v2
 #
 # Manages MySQL databases, Apache virtual hosts, Let's Encrypt SSL
 # certificates, and system cron jobs on Debian/Ubuntu servers.
@@ -81,7 +81,7 @@ CONFIGURATION:
   Backups:       /root/server-tools-backups/
 
 DOCUMENTATION:
-  https://github.com/markusmichalski/server-tools-v2
+  https://github.com/markus-michalski/server-tools-v2
 
 EOF
 }

@@ -669,7 +669,7 @@ teardown() {
     assert_output "[unset] cron list"
 }
 
-# --- review round 1: --password-stdin, --trust-dump ---
+# --- review round 1: --password-stdin ---
 
 @test "cli_database create reads the password from stdin with --password-stdin (#45)" {
     create_database() { printf '%s' "$3" >"${TEST_TMPDIR}/received_pw"; }
@@ -687,20 +687,6 @@ teardown() {
     assert_output "stdinSecretPw9"
 }
 
-@test "cli_database restore and import pass --trust-dump on (#60)" {
-    restore_database() { printf '%s' "${ST_TRUST_DUMP:-unset}" >"${TEST_TMPDIR}/trust"; }
-    import_database() { printf '%s' "${ST_TRUST_DUMP:-unset}" >>"${TEST_TMPDIR}/trust"; }
-    run cli_database restore --name mydb --file /tmp/x.sql
-    run cat "${TEST_TMPDIR}/trust"
-    assert_output "unset"
-    rm -f "${TEST_TMPDIR}/trust"
-    ST_TRUST_DUMP=false
-    cli_database restore --name mydb --file /tmp/x.sql --trust-dump
-    assert_equal "$(cat "${TEST_TMPDIR}/trust")" "true"
-    ST_TRUST_DUMP=false
-    cli_database import --name mydb --file /tmp/x.sql --trust-dump
-    assert_equal "$(cat "${TEST_TMPDIR}/trust")" "truetrue"
-}
 
 # --- review round 2: --password-stdin without a password ---
 

@@ -162,14 +162,10 @@ cli_database() {
                         file="$2"
                         shift 2
                         ;;
-                    --trust-dump)
-                        ST_TRUST_DUMP=true
-                        shift
-                        ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$name" || -z "$file" ]] && cli_usage "db restore" "--name <db> --file <path> [--trust-dump]"
+            [[ -z "$name" || -z "$file" ]] && cli_usage "db restore" "--name <db> --file <path>"
             restore_database "$name" "$file"
             ;;
         import)
@@ -184,14 +180,10 @@ cli_database() {
                         file="$2"
                         shift 2
                         ;;
-                    --trust-dump)
-                        ST_TRUST_DUMP=true
-                        shift
-                        ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$name" || -z "$file" ]] && cli_usage "db import" "--name <db> --file <path> [--trust-dump]"
+            [[ -z "$name" || -z "$file" ]] && cli_usage "db import" "--name <db> --file <path>"
             import_database "$name" "$file"
             ;;
         export)
@@ -294,8 +286,9 @@ Security:
   ST_DB_PASSWORD (sudo removes it unless you run
   'sudo --preserve-env=ST_DB_PASSWORD server-tools ...'), or omit the
   password to auto-generate a secure one.
-  'restore' and 'import' scan the dump and refuse dangerous statements; pass
-  --trust-dump to skip that scan for a dump you know to be good.
+  'restore' and 'import' do not check the statements of the dump and run it
+  with the administrative MySQL account: only restore dumps you trust. They
+  switch off the mysql client commands that run programs or read files.
   'export --output' needs an absolute path to a new file in a directory only
   root can change.
 

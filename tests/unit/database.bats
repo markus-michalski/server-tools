@@ -28,12 +28,6 @@ setup() {
     _MYSQL_LOADED=false
 
     source_lib "database"
-
-    # db restore/import copy the dump into ST_RESTORE_TMPDIR, which must be a
-    # directory only root can change: use one of the test, and call it safe
-    export ST_RESTORE_TMPDIR="${TEST_TMPDIR}/restore-tmp"
-    mkdir -p "$ST_RESTORE_TMPDIR"
-    is_root_controlled_dir() { return 0; }
 }
 
 teardown() {
@@ -746,261 +740,6 @@ setup_delete_db() {
     assert_output "0077"
 }
 
-# --- #60: restore/import guard ---
-
-_restore_mock() {
-    export ST_RESTORE_TMPDIR="${TEST_TMPDIR}/rtmp"
-    mkdir -p "$ST_RESTORE_TMPDIR"
-    # the temporary directory counts as safe unless a test says otherwise
-    is_root_controlled_dir() { return 0; }
-    mock_command "mysql" 'echo "$*" >>"${TEST_TMPDIR}/mysql.calls"; cat >"${TEST_TMPDIR}/mysql.stdin"; exit 0'
-    load_mysql_credentials
-}
-
-# The dump must be refused by the guard itself and never reach mysql
-_assert_refused() {
-    printf '%s\n' "$1" >"${TEST_TMPDIR}/bad.sql"
-    run restore_dump "mydb" "${TEST_TMPDIR}/bad.sql"
-    assert_failure
-    assert_output --partial "Refusing to restore"
-    [[ ! -e "${TEST_TMPDIR}/mysql.calls" ]]
-}
-
-@test "restore_dump passes an ordinary mysqldump through (#60)" {
-    _restore_mock
-    cat >"${TEST_TMPDIR}/ok.sql" <<'SQL'
--- MySQL dump 10.13
-/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
-/*!40101 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;
-SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ '';
-DROP TABLE IF EXISTS `t`;
-CREATE TABLE `t` (`a` text, `c` int COMMENT 'x; grant access') ENGINE=InnoDB;
-INSERT INTO `t` VALUES ('GRANT ALL ON *.* TO x; into outfile',1),('use otherdb; flush',2),('it\'s',3),('back\\slash',4),('line\nbreak -- not a comment',5);
-INSERT INTO `t` VALUES (0x4752414e54,6),('',7);
-ALTER DATABASE `mydb` CHARACTER SET latin1 COLLATE latin1_swedish_ci ;
-DELIMITER ;;
-/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER trg BEFORE INSERT ON t FOR EACH ROW SET NEW.c = 1 */;;
-/*!50003 CREATE*/ /*!50020 DEFINER=`root`@`localhost`*/ /*!50003 PROCEDURE `p`()
-BEGIN
-  SELECT 1; -- trailing comment
-END */;;
-DELIMITER ;
-/*!50001 CREATE ALGORITHM=UNDEFINED */ /*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */ /*!50001 VIEW `v` AS select 1 AS `a` */;
-SQL
-    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
-    assert_success
-    run cmp "${TEST_TMPDIR}/ok.sql" "${TEST_TMPDIR}/mysql.stdin"
-    assert_success
-}
-
-@test "restore_dump passes a dump that starts with the MariaDB sandbox line (#60)" {
-    _restore_mock
-    cat >"${TEST_TMPDIR}/ok.sql" <<'SQL'
-/*M!999999\- enable the sandbox mode */
--- MariaDB dump 10.19  Distrib 10.11.8-MariaDB, for debian-linux-gnu (x86_64)
-/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
-/*M!100616 SET @OLD_NOTE_VERBOSITY=@@NOTE_VERBOSITY, NOTE_VERBOSITY=0 */;
-CREATE TABLE `t` (`a` int) ENGINE=InnoDB;
-INSERT INTO `t` VALUES (1);
-SQL
-    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
-    assert_success
-}
-
-@test "restore_dump passes dynamic SQL inside a routine body (#60)" {
-    _restore_mock
-    cat >"${TEST_TMPDIR}/ok.sql" <<'SQL'
-DELIMITER ;;
-CREATE DEFINER=`root`@`localhost` PROCEDURE `p`()
-BEGIN
-  SET @s = CONCAT('SELECT ', 1);
-  PREPARE st FROM @s;
-  EXECUTE st;
-  DEALLOCATE PREPARE st;
-END ;;
-DELIMITER ;
-SQL
-    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
-    assert_success
-}
-
-@test "restore_dump refuses mysql client commands (#60)" {
-    _restore_mock
-    local bad
-    for bad in '\! id' 'SELECT 1; \! id' "system id" "source /etc/passwd" '\. /etc/passwd' \
-        "SELECT 1;"$'\n'"  SYSTEM touch /tmp/x" "connect mysql" '\u mysql' 'SELECT 1; \r mysql' \
-        "SELECT 1; delimiter //"$'\n'"GRANT ALL ON *.* TO a//"; do
-        _assert_refused "$bad"
-    done
-}
-
-@test "restore_dump reads quotes and comments like the mysql client (#60)" {
-    _restore_mock
-    local q bad
-    q=$(printf '\047')
-    for bad in "SELECT 1"$'\n'"--1; GRANT ALL ON *.* TO ${q}x${q}@${q}%${q};" \
-        "/* x"$'\n'"*/ GRANT ALL ON *.* TO ${q}x${q}@${q}%${q};" \
-        "SELECT \`${q}\` ; GRANT ALL ON *.* TO a; SELECT \`${q}\` ;" \
-        "SET sql_mode=${q}NO_BACKSLASH_ESCAPES${q};" \
-        "SELECT 1 /* a"$'\n'"b */; GRANT ALL ON *.* TO a;" \
-        "#x"$'\n'"GRANT ALL ON *.* TO a;"; do
-        _assert_refused "$bad"
-    done
-}
-
-@test "restore_dump refuses account, privilege and server statements wherever they sit (#60)" {
-    _restore_mock
-    local bad
-    for bad in "GRANT ALL PRIVILEGES ON *.* TO 'x'@'%';" \
-        "create user x identified by 'y';" \
-        "ALTER USER root@localhost IDENTIFIED BY 'y';" \
-        "SET PASSWORD FOR root@localhost = 'y';" \
-        "SET GLOBAL general_log_file='/etc/cron.d/x';" \
-        "SET @@GLOBAL.general_log_file='/x';" \
-        "SET @a=1, @@global.general_log_file='/x';" \
-        "SET @@GLOBAL.GTID_PURGED='x', @@GLOBAL.general_log=1;" \
-        "SET DEFAULT ROLE ALL TO x;" \
-        "SET ROLE ALL;" \
-        "CLONE INSTANCE FROM 'u'@'h':3306 IDENTIFIED BY 'p';" \
-        "ALTER INSTANCE RELOAD TLS;" \
-        "/*!50000 GRANT ALL ON *.* TO x */;" \
-        "/* comment */ GRANT ALL ON *.* TO x;" \
-        "CREATE"$'\n'"USER x IDENTIFIED BY 'p';" \
-        "INSERT INTO t VALUES (1); GRANT ALL ON *.* TO x;" \
-        "(SELECT 1); GRANT ALL ON *.* TO x;" \
-        "SELECT 1; GRANT ALL ON *.* TO x;" \
-        "DELIMITER //"$'\n'"SELECT 1// GRANT ALL ON *.* TO x//" \
-        "FLUSH PRIVILEGES;"; do
-        _assert_refused "$bad"
-    done
-}
-
-@test "restore_dump refuses prepared statements, events and file access (#60)" {
-    _restore_mock
-    local bad
-    for bad in "SET @q = CONCAT('GRA','NT ALL ON *.* TO x'); PREPARE s FROM @q; EXECUTE s;" \
-        "DELIMITER //"$'\n'"PREPARE s FROM 'SELECT 1'//"$'\n'"DELIMITER ;" \
-        "CREATE EVENT e ON SCHEDULE EVERY 1 SECOND DO SELECT 1;" \
-        "CREATE DEFINER=root@localhost EVENT e ON SCHEDULE EVERY 1 SECOND DO SELECT 1;" \
-        "SELECT 1 INTO OUTFILE '/etc/cron.d/x';" \
-        "LOAD DATA LOCAL INFILE '/etc/shadow' INTO TABLE t;" \
-        "LOAD XML INFILE '/etc/passwd' INTO TABLE t;" \
-        "INSERT INTO t SELECT LOAD_FILE('/etc/shadow');" \
-        "CREATE FUNCTION f RETURNS INT SONAME 'x.so';" \
-        "CREATE AGGREGATE FUNCTION f RETURNS STRING SONAME'x.so';"; do
-        _assert_refused "$bad"
-    done
-}
-
-@test "restore_dump refuses switching to, dropping or altering another database (#60)" {
-    _restore_mock
-    local bad
-    for bad in 'USE `otherdb`;' 'USE otherdb;' 'DROP DATABASE `otherdb`;' 'CREATE DATABASE IF NOT EXISTS otherdb;' \
-        'DROP SCHEMA otherdb;' 'USE `MYDB`;' "USE"$'\n'" otherdb;" "INSERT INTO t VALUES (1); USE otherdb;" \
-        "ALTER DATABASE mydb UPGRADE DATA DIRECTORY NAME;" \
-        'ALTER DATABASE `proddb` CHARACTER SET latin1 COLLATE latin1_swedish_ci ;'; do
-        _assert_refused "$bad"
-    done
-}
-
-@test "restore_dump reports a refusal once and with its line number (#60)" {
-    _restore_mock
-    printf '%s\n' 'CREATE TABLE t (a int);' "INSERT INTO t VALUES (1); GRANT ALL ON *.* TO 'x'@'%';" >"${TEST_TMPDIR}/bad.sql"
-    run restore_dump "mydb" "${TEST_TMPDIR}/bad.sql"
-    assert_failure
-    assert_output --partial "line 2"
-    [[ "$(grep -c "account, privilege" <<<"$output")" == "1" ]]
-}
-
-@test "restore_dump refuses a string that runs over several lines and names --trust-dump (#60)" {
-    _restore_mock
-    printf '%s\n' "INSERT INTO t VALUES ('a" "b');" >"${TEST_TMPDIR}/bad.sql"
-    run restore_dump "mydb" "${TEST_TMPDIR}/bad.sql"
-    assert_failure
-    assert_output --partial "line 1"
-    assert_output --partial "--trust-dump"
-    [[ ! -e "${TEST_TMPDIR}/mysql.calls" ]]
-}
-
-@test "restore_dump allows statements for the target database itself (#60)" {
-    _restore_mock
-    printf '%s\n' 'CREATE DATABASE /*!32312 IF NOT EXISTS*/ `mydb`;' 'USE `mydb`;' 'CREATE TABLE t (a int);' >"${TEST_TMPDIR}/ok.sql"
-    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
-    assert_success
-}
-
-@test "restore_dump scans gzip dumps too (#60)" {
-    _restore_mock
-    printf '%s\n' "GRANT ALL ON *.* TO x;" | gzip >"${TEST_TMPDIR}/bad.sql.gz"
-    run restore_dump "mydb" "${TEST_TMPDIR}/bad.sql.gz"
-    assert_failure
-    assert_output --partial "Refusing to restore"
-    [[ ! -e "${TEST_TMPDIR}/mysql.calls" ]]
-}
-
-@test "restore_dump fails with a clear message when the dump cannot be read (#60)" {
-    _restore_mock
-    run restore_dump "mydb" "${TEST_TMPDIR}/missing.sql.gz"
-    assert_failure
-    assert_output --partial "Could not read"
-    assert_output --partial "ST_RESTORE_TMPDIR"
-    [[ ! -e "${TEST_TMPDIR}/mysql.calls" ]]
-}
-
-@test "restore_dump runs mysql without client commands and without LOCAL INFILE (#60)" {
-    _restore_mock
-    echo "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/ok.sql"
-    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
-    assert_success
-    run cat "${TEST_TMPDIR}/mysql.calls"
-    assert_output --partial "--local-infile=0"
-    assert_output --partial "--binary-mode"
-}
-
-@test "restore_dump leaves no copy of the dump behind, on success and on refusal (#60)" {
-    _restore_mock
-    echo "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/ok.sql"
-    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
-    assert_success
-    run ls -A "$ST_RESTORE_TMPDIR"
-    assert_output ""
-    echo "GRANT ALL ON *.* TO x;" >"${TEST_TMPDIR}/bad.sql"
-    run restore_dump "mydb" "${TEST_TMPDIR}/bad.sql"
-    assert_failure
-    run ls -A "$ST_RESTORE_TMPDIR"
-    assert_output ""
-}
-
-@test "restore_dump removes its copy when it is interrupted (#60)" {
-    _restore_mock
-    echo "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/ok.sql"
-    _restore_from_copy() { kill -TERM "$BASHPID"; sleep 2; }
-    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
-    assert_failure
-    run ls -A "$ST_RESTORE_TMPDIR"
-    assert_output ""
-}
-
-@test "restore_dump refuses a temporary directory that other accounts can change (#60)" {
-    _restore_mock
-    is_root_controlled_dir() { return 1; }
-    echo "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/ok.sql"
-    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
-    assert_failure
-    assert_output --partial "ST_RESTORE_TMPDIR"
-    [[ ! -e "${TEST_TMPDIR}/mysql.calls" ]]
-}
-
-@test "restore_dump skips the scan only when ST_TRUST_DUMP is true (#60)" {
-    _restore_mock
-    echo "GRANT ALL ON *.* TO x;" >"${TEST_TMPDIR}/trusted.sql"
-    ST_TRUST_DUMP=true run restore_dump "mydb" "${TEST_TMPDIR}/trusted.sql"
-    assert_success
-    assert_output --partial "without scanning"
-    run cat "${TEST_TMPDIR}/mysql.calls"
-    assert_output --partial "--binary-mode"
-}
-
 # --- #65: grants on databases whose name contains _ or % ---
 
 @test "grant_privileges escapes the wildcard _ in the database name (#65)" {
@@ -1151,51 +890,6 @@ SQL
 
 # --- review round 2 ---
 
-@test "restore_dump restores the bytes that were scanned, not a file swapped in afterwards (#60)" {
-    _restore_mock
-    echo "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/ok.sql"
-    cp "${TEST_TMPDIR}/ok.sql" "${TEST_TMPDIR}/scanned.sql"
-    _dump_guard() {
-        cat >/dev/null
-        echo "GRANT ALL ON *.* TO x;" >"${TEST_TMPDIR}/ok.sql"
-        return 0
-    }
-    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
-    assert_success
-    run cmp "${TEST_TMPDIR}/scanned.sql" "${TEST_TMPDIR}/mysql.stdin"
-    assert_success
-}
-
-@test "restore_dump reads a .sql.zip dump (#60)" {
-    _restore_mock
-    mock_command "unzip" 'echo "CREATE TABLE t (a int);"'
-    echo zip >"${TEST_TMPDIR}/ok.sql.zip"
-    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql.zip"
-    assert_success
-    run cat "${TEST_TMPDIR}/mysql.stdin"
-    assert_output "CREATE TABLE t (a int);"
-}
-
-@test "restore_dump refuses a temporary directory that does not exist (#60)" {
-    _restore_mock
-    export ST_RESTORE_TMPDIR="${TEST_TMPDIR}/does-not-exist"
-    echo "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/ok.sql"
-    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
-    assert_failure
-    assert_output --partial "ST_RESTORE_TMPDIR"
-}
-
-@test "restore_dump accepts a sticky directory owned by root as temporary directory (#60)" {
-    _restore_mock
-    is_root_controlled_dir() { return 1; }
-    stat() { echo 0; }
-    [[ -k "$ST_RESTORE_TMPDIR" ]] || chmod +t "$ST_RESTORE_TMPDIR"
-    [[ -k "$ST_RESTORE_TMPDIR" ]] || skip "filesystem has no sticky bit"
-    echo "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/ok.sql"
-    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
-    assert_success
-}
-
 @test "export_to_file does not overwrite a file that appears while the dump is written (#62)" {
     export TARGET="${TEST_TMPDIR}/out.sql"
     mock_command "mysqldump" 'echo precious >"$TARGET"; echo data'
@@ -1218,4 +912,77 @@ SQL
     assert_failure
     run ls -A "$TEST_TMPDIR"
     refute_output --partial "out.sql"
+}
+
+# --- #60: restore runs the mysql client without its dangerous commands ---
+
+_restore_recorder() {
+    mock_command "mysql" 'echo "$*" >>"${TEST_TMPDIR}/mysql.calls"; cat >"${TEST_TMPDIR}/mysql.stdin"; exit 0'
+    load_mysql_credentials
+}
+
+@test "restore_dump runs mysql with --binary-mode and --local-infile=0 for every format (#60)" {
+    _restore_recorder
+    echo "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/d.sql"
+    gzip -c "${TEST_TMPDIR}/d.sql" >"${TEST_TMPDIR}/d.sql.gz"
+    mock_command "unzip" 'echo "CREATE TABLE t (a int);"'
+    echo zip >"${TEST_TMPDIR}/d.sql.zip"
+    local f
+    for f in d.sql d.sql.gz d.sql.zip; do
+        rm -f "${TEST_TMPDIR}/mysql.calls"
+        run restore_dump "mydb" "${TEST_TMPDIR}/${f}"
+        assert_success
+        run cat "${TEST_TMPDIR}/mysql.calls"
+        assert_output --partial "--binary-mode"
+        assert_output --partial "--local-infile=0"
+        run cat "${TEST_TMPDIR}/mysql.stdin"
+        assert_output "CREATE TABLE t (a int);"
+    done
+}
+
+@test "restore_dump reports a failing mysql (#60)" {
+    mock_command "mysql" 'cat >/dev/null; echo "ERROR 1064"; exit 1'
+    load_mysql_credentials
+    echo "BROKEN" >"${TEST_TMPDIR}/d.sql"
+    run restore_dump "mydb" "${TEST_TMPDIR}/d.sql"
+    assert_failure
+    assert_output --partial "Restore failed"
+}
+
+@test "restore_dump reports a gzip dump that cannot be read (#60)" {
+    _restore_recorder
+    echo "not gzip" >"${TEST_TMPDIR}/d.sql.gz"
+    run restore_dump "mydb" "${TEST_TMPDIR}/d.sql.gz"
+    assert_failure
+    assert_output --partial "Restore failed"
+}
+
+# --- review round 3: export_to_file ---
+
+@test "export_to_file says so when the filesystem cannot make the final name (#62)" {
+    mock_command "mysqldump" 'echo data'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    ln() { return 1; }
+    run export_to_file "mydb" "${TEST_TMPDIR}/out.sql"
+    assert_failure
+    assert_output --partial "hard link"
+    refute_output --partial "already exists"
+    run ls -A "$TEST_TMPDIR"
+    refute_output --partial "out.sql"
+}
+
+@test "export_to_file removes its temporary file when it is interrupted (#62)" {
+    export SUBPID_FILE="${TEST_TMPDIR}/subpid"
+    mock_command "mysqldump" 'echo "$PPID" >"$SUBPID_FILE"; kill -TERM "$PPID"; sleep 1'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    # Only the subshell that runs the dump may remove the file: the cleanup of
+    # the calling function would hide a missing trap
+    rm() { [[ "$BASHPID" == "$(cat "$SUBPID_FILE" 2>/dev/null)" ]] || return 0; command rm "$@"; }
+    run export_to_file "mydb" "${TEST_TMPDIR}/out.sql"
+    unset -f rm
+    assert_failure
+    run ls -A "$TEST_TMPDIR"
+    refute_output --partial "out.sql."
 }

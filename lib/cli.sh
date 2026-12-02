@@ -628,18 +628,18 @@ cli_cron() {
             add_cron "$schedule" "$command" "$name"
             ;;
         remove)
-            local pattern=""
+            local name=""
             while [[ $# -gt 0 ]]; do
                 case "$1" in
-                    --pattern)
-                        pattern="$2"
+                    --name | --pattern)
+                        name="$2"
                         shift 2
                         ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$pattern" ]] && cli_usage "cron remove" "--pattern <search>"
-            remove_cron "$pattern"
+            [[ -z "$name" ]] && cli_usage "cron remove" "--name <job-name>"
+            remove_cron "$name"
             ;;
         list)
             list_crons

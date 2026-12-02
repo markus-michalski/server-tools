@@ -236,7 +236,7 @@ teardown() {
     assert_output --partial "Usage: server-tools cron add"
 }
 
-@test "cli_cron remove fails without --pattern" {
+@test "cli_cron remove fails without --name" {
     run cli_cron remove
     assert_failure
     assert_output --partial "Usage: server-tools cron remove"

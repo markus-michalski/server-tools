@@ -453,11 +453,11 @@ cron_menu() {
                 press_enter
                 ;;
             2)
-                local pattern
+                local cron_name
                 list_crons || true
                 echo ""
-                read -r -p "Search pattern to find job: " pattern
-                remove_cron "$pattern" || true
+                read -r -p "Name of the job to remove: " cron_name
+                remove_cron "$cron_name" || true
                 press_enter
                 ;;
             3)

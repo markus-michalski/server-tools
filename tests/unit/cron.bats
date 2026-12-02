@@ -114,6 +114,58 @@ teardown() {
     assert_output --partial "required"
 }
 
+# --- remove_cron addresses jobs by name (issue #35) ---
+
+setup_cron_dir() {
+    export ST_CRON_DIR="${TEST_TMPDIR}/cron.d"
+    export ST_AUTO_CONFIRM=true
+    mkdir -p "$ST_CRON_DIR"
+    generate_cron_content "0 4 * * *" "/bin/true" > "${ST_CRON_DIR}/nightly"
+    generate_cron_content "0 5 * * *" "/bin/true" > "${ST_CRON_DIR}/nightly_other"
+    printf '0 3 * * * root certbot renew\n' > "${ST_CRON_DIR}/certbot"
+}
+
+@test "remove_cron deletes only the exactly named server-tools job (issue #35)" {
+    setup_cron_dir
+    run remove_cron "nightly"
+    assert_success
+    assert_file_not_exists "${ST_CRON_DIR}/nightly"
+    assert_file_exists "${ST_CRON_DIR}/nightly_other"
+    assert_file_exists "${ST_CRON_DIR}/certbot"
+}
+
+@test "remove_cron refuses files not created by server-tools even with --yes (issue #35)" {
+    setup_cron_dir
+    run remove_cron "certbot"
+    assert_failure
+    assert_output --partial "not managed by server-tools"
+    assert_file_exists "${ST_CRON_DIR}/certbot"
+}
+
+@test "remove_cron does not treat the argument as a content pattern (issue #35)" {
+    setup_cron_dir
+    run remove_cron "root"
+    assert_failure
+    assert_file_exists "${ST_CRON_DIR}/nightly"
+    assert_file_exists "${ST_CRON_DIR}/nightly_other"
+    assert_file_exists "${ST_CRON_DIR}/certbot"
+}
+
+@test "remove_cron rejects names that escape the cron directory (issue #35)" {
+    setup_cron_dir
+    echo "x" > "${TEST_TMPDIR}/outside"
+    run remove_cron "../outside"
+    assert_file_exists "${TEST_TMPDIR}/outside"
+}
+
+@test "remove_cron keeps a backup of the deleted job (issue #35)" {
+    setup_cron_dir
+    run remove_cron "nightly"
+    assert_success
+    run bash -c "ls '${ST_BACKUP_DIR}'/cron_nightly_*.tar.gz"
+    assert_success
+}
+
 # --- list_crons ---
 
 @test "list_crons shows header" {

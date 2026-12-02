@@ -99,26 +99,37 @@ apply_acl_rules() {
 
     log_debug "Applying ACLs: $username -> $html_dir, $logs_dir"
 
+    # The recursive changes below run as root: both targets must be real
+    # directories, and -P (physical walk) keeps setfacl from following links
+    # inside them. chown -h never follows links either.
+    local dir
+    for dir in "$html_dir" "$logs_dir"; do
+        if [[ -L "$dir" || ! -d "$dir" ]]; then
+            log_error "Not a plain directory (missing or a symlink): $dir"
+            return 1
+        fi
+    done
+
     # html/: change ownership to user, grant www-data ACL
     chown -Rh "${username}:${username}" "$html_dir" || {
         log_error "chown failed for $html_dir"
         return 1
     }
-    setfacl -R -m "u:www-data:rwX" "$html_dir" || {
+    setfacl -R -P -m "u:www-data:rwX" "$html_dir" || {
         log_error "setfacl failed for $html_dir"
         return 1
     }
-    setfacl -R -d -m "u:www-data:rwX" "$html_dir" || {
+    setfacl -R -P -d -m "u:www-data:rwX" "$html_dir" || {
         log_error "setfacl default failed for $html_dir"
         return 1
     }
 
     # logs/: keep ownership, grant user read-only ACL
-    setfacl -R -m "u:${username}:rX" "$logs_dir" || {
+    setfacl -R -P -m "u:${username}:rX" "$logs_dir" || {
         log_error "setfacl failed for $logs_dir"
         return 1
     }
-    setfacl -R -d -m "u:${username}:rX" "$logs_dir" || {
+    setfacl -R -P -d -m "u:${username}:rX" "$logs_dir" || {
         log_error "setfacl default failed for $logs_dir"
         return 1
     }
@@ -134,13 +145,35 @@ remove_acl_rules() {
 
     log_debug "Removing ACLs for $username"
 
-    # Restore html/ to www-data ownership, remove all ACLs
-    chown -Rh www-data:www-data "$html_dir" || log_warn "chown restore failed for $html_dir"
-    setfacl -R -b "$html_dir" || log_warn "ACL removal failed for $html_dir"
+    # A directory that does not exist has nothing to restore; one that is a
+    # symlink or not a directory is refused (the walk below runs as root)
+    local dir
+    for dir in "$html_dir" "$logs_dir"; do
+        if [[ -L "$dir" || (-e "$dir" && ! -d "$dir") ]]; then
+            log_error "Not a plain directory (symlink or file): $dir"
+            return 1
+        fi
+    done
+
+    # Restore html/ to www-data ownership, remove all ACLs. A failure is an
+    # error: files left owned by the user's UID would fall to whoever gets
+    # that UID next.
+    if [[ -d "$html_dir" ]]; then
+        chown -Rh www-data:www-data "$html_dir" || {
+            log_error "Could not restore ownership of $html_dir"
+            return 1
+        }
+        setfacl -R -P -b "$html_dir" || {
+            log_error "Could not remove the ACLs of $html_dir"
+            return 1
+        }
+    fi
 
     # Remove only user-specific ACL entries from logs/
-    setfacl -R -x "u:${username}" "$logs_dir" 2>/dev/null || true
-    setfacl -R -d -x "u:${username}" "$logs_dir" 2>/dev/null || true
+    if [[ -d "$logs_dir" ]]; then
+        setfacl -R -P -x "u:${username}" "$logs_dir" 2>/dev/null || true
+        setfacl -R -P -d -x "u:${username}" "$logs_dir" 2>/dev/null || true
+    fi
 
     log_debug "ACLs removed"
 }
@@ -320,6 +353,12 @@ create_domain_user() {
     # Phase 3: Apply ACLs
     if ! apply_acl_rules "$username" "$_USER_HTML_DIR" "$_USER_LOGS_DIR"; then
         log_error "ACL setup failed, rolling back..."
+        # Part of html/ may already belong to the new user: give it back first,
+        # so no file stays owned by a UID that is about to disappear
+        if ! remove_acl_rules "$username" "$_USER_HTML_DIR" "$_USER_LOGS_DIR"; then
+            log_error "Rollback could not restore ownership; the user '$username' was NOT removed. Check ${_USER_HTML_DIR} and remove the user by hand."
+            return 1
+        fi
         [[ "$ssh_preexisted" == "false" ]] && rm -rf "${_USER_HOME}/.ssh"
         userdel "$username" 2>/dev/null
         return 1
@@ -366,13 +405,15 @@ delete_domain_user() {
 
     log_info "Deleting user '$username' (domain: $domain)..."
 
-    # 1. Remove ACLs and restore ownership (before deleting user, so UID resolves)
-    remove_acl_rules "$username" "$_USER_HTML_DIR" "$_USER_LOGS_DIR"
+    # 1. Lock the account so no new login can start while the user is removed
+    if ! usermod --lock --expiredate 1 "$username"; then
+        log_error "Could not lock '$username'. Nothing was changed."
+        return 1
+    fi
 
-    # 2. Remove .ssh directory
-    rm -rf "${_USER_HOME:?}/.ssh"
-
-    # 3. Kill running processes (SIGTERM first, then SIGKILL)
+    # 2. Stop the user's processes (SIGTERM first, then SIGKILL) BEFORE touching
+    #    its files: a running process could otherwise create files or swap
+    #    directories while ownership is being restored
     pkill -u "$username" 2>/dev/null || true
     sleep 1
     pkill -9 -u "$username" 2>/dev/null || true
@@ -382,8 +423,21 @@ delete_domain_user() {
         sleep 0.5
         wait_count=$((wait_count + 1))
     done
+    if pgrep -u "$username" >/dev/null 2>&1; then
+        log_error "Processes of '$username' are still running. The account is locked; ownership and the user were not changed."
+        return 1
+    fi
 
-    # 4. Delete user (--remove not used, we handle cleanup ourselves)
+    # 3. Remove ACLs and restore ownership (before deleting user, so UID resolves)
+    if ! remove_acl_rules "$username" "$_USER_HTML_DIR" "$_USER_LOGS_DIR"; then
+        log_error "Ownership could not be restored. The account is locked but still exists: files owned by it must not be orphaned."
+        return 1
+    fi
+
+    # 4. Remove .ssh directory
+    rm -rf "${_USER_HOME:?}/.ssh"
+
+    # 5. Delete user (--remove not used, we handle cleanup ourselves)
     if ! userdel "$username" 2>/dev/null; then
         log_error "userdel failed for '$username'. The user still exists; ACLs and the .ssh directory were already removed."
         return 1

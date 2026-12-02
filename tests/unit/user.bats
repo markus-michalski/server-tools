@@ -330,6 +330,7 @@ teardown() {
         _USER_LOGS_DIR="${_USER_HOME}/logs"
     }
     remove_acl_rules() { :; }
+    usermod() { return 0; }
     pkill() { return 1; }
     pgrep() { return 1; }
     sleep() { :; }
@@ -337,4 +338,115 @@ teardown() {
     run delete_domain_user "devuser"
     assert_failure
     refute_output --partial "deleted. Domain"
+}
+
+# --- #63: ACL setup/removal and the order of delete_domain_user ---
+
+_acl_dirs() {
+    mkdir -p "${HOME_DIR}/html" "${HOME_DIR}/logs"
+}
+
+@test "apply_acl_rules refuses an html directory that is a symlink (#63)" {
+    mkdir -p "${TEST_TMPDIR}/elsewhere" "${HOME_DIR}/logs"
+    ln -s "${TEST_TMPDIR}/elsewhere" "${HOME_DIR}/html"
+    [[ -L "${HOME_DIR}/html" ]] || skip "filesystem has no symlink support"
+    chown() { echo "chown $*" >>"${TEST_TMPDIR}/calls"; }
+    setfacl() { echo "setfacl $*" >>"${TEST_TMPDIR}/calls"; }
+    run apply_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_failure
+    [[ ! -e "${TEST_TMPDIR}/calls" ]]
+}
+
+@test "apply_acl_rules never follows symlinks while walking (#63)" {
+    _acl_dirs
+    chown() { echo "chown $*" >>"${TEST_TMPDIR}/calls"; }
+    setfacl() { echo "setfacl $*" >>"${TEST_TMPDIR}/calls"; }
+    run apply_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_success
+    run grep -c "^setfacl" "${TEST_TMPDIR}/calls"
+    local total="$output"
+    run grep -c "^setfacl -R -P" "${TEST_TMPDIR}/calls"
+    assert_output "$total"
+}
+
+@test "remove_acl_rules fails when ownership cannot be restored (#63)" {
+    _acl_dirs
+    chown() { return 1; }
+    setfacl() { return 0; }
+    run remove_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_failure
+}
+
+@test "remove_acl_rules fails when the ACLs cannot be removed (#63)" {
+    _acl_dirs
+    chown() { return 0; }
+    setfacl() { return 1; }
+    run remove_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_failure
+}
+
+@test "remove_acl_rules tolerates a missing logs directory (#63)" {
+    mkdir -p "${HOME_DIR}/html"
+    chown() { return 0; }
+    setfacl() { return 0; }
+    run remove_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_success
+}
+
+_delete_mocks() {
+    export ST_AUTO_CONFIRM=true
+    linux_user_exists() { return 0; }
+    get_user_domain() { echo "example.com"; }
+    resolve_domain_paths() {
+        _USER_HOME="${TEST_TMPDIR}/home"
+        _USER_HTML_DIR="${_USER_HOME}/html"
+        _USER_LOGS_DIR="${_USER_HOME}/logs"
+    }
+    usermod() { echo "usermod" >>"${TEST_TMPDIR}/order"; }
+    pkill() { echo "pkill" >>"${TEST_TMPDIR}/order"; return 0; }
+    pgrep() { return 1; }
+    remove_acl_rules() { echo "remove_acl" >>"${TEST_TMPDIR}/order"; }
+    userdel() { echo "userdel" >>"${TEST_TMPDIR}/order"; }
+    sleep() { :; }
+}
+
+@test "delete_domain_user locks the account and stops its processes before touching files (#63)" {
+    _delete_mocks
+    run delete_domain_user "devuser"
+    assert_success
+    run grep -n "" "${TEST_TMPDIR}/order"
+    local seq
+    seq=$(grep -v "^pkill$" "${TEST_TMPDIR}/order" | tr '\n' ' ')
+    assert_equal "$seq" "usermod remove_acl userdel "
+    # the first pkill comes after the lock and before the ACL removal
+    local first_pkill first_acl
+    first_pkill=$(grep -n "^pkill$" "${TEST_TMPDIR}/order" | head -1 | cut -d: -f1)
+    first_acl=$(grep -n "^remove_acl$" "${TEST_TMPDIR}/order" | cut -d: -f1)
+    [[ "$first_pkill" -gt 1 && "$first_pkill" -lt "$first_acl" ]]
+}
+
+@test "delete_domain_user stops without changing anything when the account cannot be locked (#63)" {
+    _delete_mocks
+    usermod() { return 1; }
+    run delete_domain_user "devuser"
+    assert_failure
+    [[ ! -e "${TEST_TMPDIR}/order" ]]
+}
+
+@test "delete_domain_user stops when processes of the user survive (#63)" {
+    _delete_mocks
+    pgrep() { return 0; }
+    run delete_domain_user "devuser"
+    assert_failure
+    run grep -c "remove_acl\|userdel" "${TEST_TMPDIR}/order"
+    assert_output "0"
+}
+
+@test "delete_domain_user does not delete the user when ownership cannot be restored (#63)" {
+    _delete_mocks
+    remove_acl_rules() { echo "remove_acl" >>"${TEST_TMPDIR}/order"; return 1; }
+    run delete_domain_user "devuser"
+    assert_failure
+    run grep -c "userdel" "${TEST_TMPDIR}/order"
+    assert_output "0"
 }

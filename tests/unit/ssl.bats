@@ -430,3 +430,21 @@ CERTBOT_EOF
     assert_output --partial "http://localhost:3000/"
     refute_output --partial "https://localhost:3000/"
 }
+
+@test "check_expiring_soon rejects a non-numeric days value (#64)" {
+    run check_expiring_soon "abc"
+    assert_failure
+    assert_output --partial "Invalid days"
+}
+
+@test "check_expiring_soon rejects a negative days value (#64)" {
+    run check_expiring_soon "-5"
+    assert_failure
+    assert_output --partial "Invalid days"
+}
+
+@test "check_expiring_soon rejects an injection-style days value (#64)" {
+    run check_expiring_soon 'a[$(touch /tmp/pwned-64)]'
+    assert_failure
+    [[ ! -e /tmp/pwned-64 ]]
+}

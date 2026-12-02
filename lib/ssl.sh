@@ -189,6 +189,12 @@ list_certificates() {
 check_expiring_soon() {
     local days="${1:-30}"
 
+    # The value is used in arithmetic, so only plain non-negative integers pass
+    if [[ ! "$days" =~ ^[0-9]{1,6}$ ]]; then
+        log_error "Invalid days value: $days (expected a non-negative integer)"
+        return 1
+    fi
+
     print_header "Certificates Expiring Within $days Days"
 
     if [[ ! -d "/etc/letsencrypt/live" ]]; then

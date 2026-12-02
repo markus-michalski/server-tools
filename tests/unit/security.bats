@@ -613,3 +613,23 @@ teardown() {
     run describe_run_failure 1
     assert_output "exit status 1"
 }
+
+# --- #62: path validator ---
+
+@test "validate_input path accepts a docroot below an allowed root (#62)" {
+    run validate_input "/var/www/example.com/public" "path"
+    assert_success
+}
+
+@test "validate_input path rejects a path outside the allowed roots (#62)" {
+    run validate_input "/etc/cron.d" "path"
+    assert_failure
+}
+
+@test "validate_input path rejects whitespace, control characters and config metacharacters (#62)" {
+    local bad
+    for bad in "/var/www/a b" $'/var/www/a\nb' $'/var/www/a\tb' '/var/www/a"b' "/var/www/a'b" '/var/www/a;b' '/var/www/a$b' '/var/www/a`b' '/var/www/a{b}' '/var/www/a\b'; do
+        run validate_input "$bad" "path"
+        assert_failure
+    done
+}

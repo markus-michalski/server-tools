@@ -38,6 +38,12 @@ validate_input() {
             fi
             ;;
         path)
+            # The path ends up unquoted in webserver configs: no whitespace, control
+            # characters, quotes, backticks, backslashes, semicolons, braces or '$'
+            if [[ "$input" =~ [[:space:][:cntrl:]\"\'\`\;\{\}\\\$] ]]; then
+                log_error "Path contains characters that are not allowed: $input"
+                return 1
+            fi
             # Path traversal protection: resolve and check against allowed roots
             local normalized
             normalized=$(realpath --canonicalize-missing "$input" 2>/dev/null || echo "")

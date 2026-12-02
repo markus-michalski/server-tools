@@ -34,6 +34,14 @@ teardown() {
     [[ -d "${TEST_TMPDIR:-}" ]] && rm -rf "$TEST_TMPDIR"
 }
 
+# Mock the mysql client. The query arrives on stdin (see mysql_cmd), so it is
+# appended to the arguments the mock body inspects. Calls with -e (the connection
+# check) carry their query in the arguments and leave stdin alone.
+mock_mysql() {
+    mock_command "mysql" 'if [[ " $* " != *" -e "* ]]; then set -- "$@" "$(cat)"; fi
+'"$1"
+}
+
 # --- Credential loading ---
 
 @test "load_mysql_credentials verifies config file exists" {
@@ -62,28 +70,28 @@ teardown() {
 # --- Building blocks with mocked mysql ---
 
 @test "db_exists returns success when database exists" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run db_exists "testdb"
     assert_success
 }
 
 @test "db_exists returns failure when database missing" {
-    mock_command "mysql" 'echo "ERROR 1049"; exit 1'
+    mock_mysql 'echo "ERROR 1049"; exit 1'
     load_mysql_credentials
     run db_exists "nonexistent"
     assert_failure
 }
 
 @test "user_exists returns success when user exists" {
-    mock_command "mysql" 'echo -e "COUNT(*)\n1"'
+    mock_mysql 'echo -e "COUNT(*)\n1"'
     load_mysql_credentials
     run user_exists "testuser"
     assert_success
 }
 
 @test "user_exists returns failure when user missing" {
-    mock_command "mysql" 'echo -e "COUNT(*)\n0"'
+    mock_mysql 'echo -e "COUNT(*)\n0"'
     load_mysql_credentials
     run user_exists "nonexistent"
     assert_failure
@@ -91,7 +99,7 @@ teardown() {
 
 @test "create_db_only calls mysql with CREATE DATABASE" {
     local captured_query=""
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             if [[ "$arg" == *"CREATE DATABASE"* ]]; then
                 echo "OK"
@@ -109,7 +117,7 @@ teardown() {
 }
 
 @test "create_user_only calls mysql with CREATE USER" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run create_user_only "newuser" "password123"
     assert_success
@@ -133,21 +141,21 @@ teardown() {
 }
 
 @test "grant_privileges calls mysql with GRANT" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run grant_privileges "mydb" "myuser"
     assert_success
 }
 
 @test "drop_db_only calls mysql with DROP DATABASE" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run drop_db_only "olddb"
     assert_success
 }
 
 @test "drop_user_only calls mysql with DROP USER" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run drop_user_only "olduser"
     assert_success
@@ -232,7 +240,7 @@ teardown() {
 }
 
 @test "delete_database_keep_user rejects invalid username" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run delete_database_keep_user "validdb" "bad;user"
     assert_failure
@@ -259,7 +267,7 @@ teardown() {
 }
 
 @test "reassign_db_to_user rejects same old and new user" {
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             if [[ "$arg" == *"USE"* ]]; then
                 exit 0
@@ -278,7 +286,7 @@ teardown() {
 }
 
 @test "revoke_privileges calls mysql with REVOKE" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run revoke_privileges "mydb" "myuser"
     assert_success
@@ -287,21 +295,21 @@ teardown() {
 # --- grant_readonly / grant_readwrite building blocks ---
 
 @test "grant_readonly calls mysql successfully" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run grant_readonly "mydb" "myuser"
     assert_success
 }
 
 @test "grant_readwrite calls mysql successfully" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run grant_readwrite "mydb" "myuser"
     assert_success
 }
 
 @test "show_user_grants calls mysql with SHOW GRANTS" {
-    mock_command "mysql" 'echo "GRANT USAGE ON *.* TO user@localhost"; exit 0'
+    mock_mysql 'echo "GRANT USAGE ON *.* TO user@localhost"; exit 0'
     load_mysql_credentials
     run show_user_grants "myuser"
     assert_success
@@ -358,7 +366,7 @@ teardown() {
 }
 
 @test "backup_all_databases handles empty database list" {
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             if [[ "$arg" == *"SHOW DATABASES"* ]]; then
                 echo "Database"
@@ -382,7 +390,7 @@ teardown() {
 # `set -e`. Reproduce with two user databases under strict mode.
 @test "backup_all_databases backs up every database under set -e (issue #32)" {
     export ST_DB_BACKUP_DIR="${TEST_TMPDIR}/db-backups"
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             if [[ "$arg" == *"SHOW DATABASES"* ]]; then
                 echo "Database"
@@ -410,7 +418,7 @@ teardown() {
 }
 
 @test "create_database fails and reports no success when the credentials cannot be saved (issue #59)" {
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             [[ "$arg" == "USE "* ]] && exit 1
         done
@@ -426,7 +434,7 @@ teardown() {
 }
 
 @test "create_db_for_user fails and reports no success when the credentials cannot be saved (issue #59)" {
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             [[ "$arg" == "USE "* ]] && exit 1
             [[ "$arg" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 1; exit 0; }
@@ -448,7 +456,7 @@ teardown() {
 mock_mysql_failing_on() {
     export MYSQL_FAIL_ON="$1"
     export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
-    mock_command "mysql" '
+    mock_mysql '
         echo "$*" >>"$MYSQL_LOG"
         for arg in "$@"; do
             [[ "$arg" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 1; exit 0; }
@@ -511,7 +519,7 @@ mock_mysql_failing_on() {
 
 setup_delete_db() {
     export ST_DB_BACKUP_DIR="${TEST_TMPDIR}/db-backups"
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     mock_command "mysqldump" 'echo "CREATE TABLE t"'
     echo "credentials" > "${ST_CREDENTIAL_DIR}/shopdb.txt"
     load_mysql_credentials
@@ -540,7 +548,7 @@ setup_delete_db() {
 @test "delete_database does not drop the database under --yes when the dump fails (issue #58)" {
     setup_delete_db
     mock_command "mysqldump" 'exit 1'
-    mock_command "mysql" 'echo "$*" >>"${TEST_TMPDIR}/mysql.log"; exit 0'
+    mock_mysql 'echo "$*" >>"${TEST_TMPDIR}/mysql.log"; exit 0'
     export ST_AUTO_CONFIRM=true
 
     run delete_database "shopdb"
@@ -640,7 +648,7 @@ setup_delete_db() {
 
 @test "import_database accepts .sql file extension" {
     touch "${TEST_TMPDIR}/test.sql"
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             if [[ "$arg" == *"USE"* ]]; then
                 exit 0
@@ -655,7 +663,7 @@ setup_delete_db() {
 
 @test "import_database accepts .sql.gz file extension" {
     echo "" | gzip > "${TEST_TMPDIR}/test.sql.gz"
-    mock_command "mysql" '
+    mock_mysql '
         cat >/dev/null
         exit 0
     '
@@ -675,7 +683,7 @@ setup_delete_db() {
 # --- restore_dump building block ---
 
 @test "restore_dump rejects unsupported file format" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run restore_dump "mydb" "/tmp/test.tar.gz"
     assert_failure
@@ -688,4 +696,46 @@ setup_delete_db() {
     run export_to_file "mydb" "/tmp/test.csv"
     assert_failure
     assert_output --partial "Unsupported output format"
+}
+
+# --- #62: export output path ---
+
+@test "export_to_file refuses a relative output path (#62)" {
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    run export_to_file "mydb" "relative/out.sql"
+    assert_failure
+    assert_output --partial "absolute"
+}
+
+@test "export_to_file refuses to overwrite an existing file (#62)" {
+    mock_command "mysqldump" 'echo "new data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    echo "precious" >"${TEST_TMPDIR}/existing.sql"
+    run export_to_file "mydb" "${TEST_TMPDIR}/existing.sql"
+    assert_failure
+    assert_output --partial "already exists"
+    run cat "${TEST_TMPDIR}/existing.sql"
+    assert_output "precious"
+}
+
+@test "export_to_file refuses an output directory that is not root-controlled (#62)" {
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { log_error "not root-controlled: $1"; return 1; }
+    run export_to_file "mydb" "${TEST_TMPDIR}/out.sql"
+    assert_failure
+    assert_output --partial "not root-controlled"
+    [[ ! -e "${TEST_TMPDIR}/out.sql" ]]
+}
+
+@test "export_to_file creates the dump with a restrictive umask (#62)" {
+    mock_command "mysqldump" 'umask >"${TEST_TMPDIR}/umask.out"; echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    run export_to_file "mydb" "${TEST_TMPDIR}/out.sql"
+    assert_success
+    run cat "${TEST_TMPDIR}/umask.out"
+    assert_output "0077"
 }

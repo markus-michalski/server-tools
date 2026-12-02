@@ -263,10 +263,26 @@ export_to_file() {
             ;;
     esac
 
-    # Run in subshell to scope pipefail
+    if [[ "$output_file" != /* || "$output_file/" == */./* || "$output_file/" == */../* || "$output_file" == *[[:cntrl:]]* ]]; then
+        log_error "Output path must be absolute, without '.', '..' or control characters: $output_file"
+        return 1
+    fi
+
+    # The dump is written as root: never into a directory another user can
+    # change, never over an existing file, and never through a symlink
+    require_root_controlled_path "$(dirname "$output_file")" || return 1
+    if [[ -e "$output_file" || -L "$output_file" ]]; then
+        log_error "Output file already exists: $output_file"
+        return 1
+    fi
+
+    # Run in subshell to scope pipefail; the umask keeps the dump private from
+    # the moment it is created (no window between creation and chmod)
     local rc=0
     (
         set -o pipefail
+        umask 077
+        set -o noclobber
         case "$output_file" in
             *.sql.gz)
                 "$(mysqldump_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --single-transaction --routines --triggers \

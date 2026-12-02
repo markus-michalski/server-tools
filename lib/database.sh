@@ -51,10 +51,14 @@ mysql_check_connection() {
 }
 
 # Execute a MySQL query with connection check
+# The query is passed on stdin rather than via -e so that queries containing
+# secrets (e.g. CREATE USER ... IDENTIFIED BY '<password>') never appear in the
+# mysql process argument vector, where other local users could read them via
+# ps / /proc/<pid>/cmdline for the lifetime of the process.
 mysql_cmd() {
     local query="$1"
     mysql_check_connection || return 1
-    "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" -e "$query" 2>&1
+    "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" 2>&1 <<<"$query"
 }
 
 # Check if a database exists

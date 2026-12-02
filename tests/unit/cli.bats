@@ -79,6 +79,33 @@ teardown() {
     assert_output --partial "Usage: server-tools db create"
 }
 
+@test "cli_database create uses ST_DB_PASSWORD when --password is omitted (#45)" {
+    create_database() { printf '%s' "$3" >"${TEST_TMPDIR}/received_pw"; }
+    export ST_DB_PASSWORD="envSecretDbPw1"
+    run cli_database create --name mydb --user myuser
+    assert_success
+    run cat "${TEST_TMPDIR}/received_pw"
+    assert_output "envSecretDbPw1"
+}
+
+@test "cli_database create prefers --password over ST_DB_PASSWORD (#45)" {
+    create_database() { printf '%s' "$3" >"${TEST_TMPDIR}/received_pw"; }
+    export ST_DB_PASSWORD="envSecretDbPw1"
+    run cli_database create --name mydb --user myuser --password cliPw2
+    assert_success
+    run cat "${TEST_TMPDIR}/received_pw"
+    assert_output "cliPw2"
+}
+
+@test "cli_user set-password uses ST_USER_PASSWORD when --password is omitted (#45)" {
+    set_user_password() { printf '%s' "$2" >"${TEST_TMPDIR}/received_pw"; }
+    export ST_USER_PASSWORD="envSecretUserPw1"
+    run cli_user set-password --username alice
+    assert_success
+    run cat "${TEST_TMPDIR}/received_pw"
+    assert_output "envSecretUserPw1"
+}
+
 @test "cli_database delete fails without --name" {
     run cli_database delete
     assert_failure

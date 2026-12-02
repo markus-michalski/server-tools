@@ -115,6 +115,23 @@ teardown() {
     assert_success
 }
 
+@test "mysql_cmd passes the query via stdin, never in the process arguments (#45)" {
+    mock_command "mysql" 'printf "%s\n" "$@" >"${TEST_TMPDIR}/mysql.argv"; cat >"${TEST_TMPDIR}/mysql.stdin"; exit 0'
+    load_mysql_credentials
+    local secret="topSecretPw42"
+    run mysql_cmd "CREATE USER 'u'@'localhost' IDENTIFIED BY '${secret}'"
+    assert_success
+    # Secret must NOT appear in mysql's argument vector (readable via ps / /proc/<pid>/cmdline)
+    run grep -F "$secret" "${TEST_TMPDIR}/mysql.argv"
+    assert_failure
+    # The query must not be passed via -e
+    run grep -Fx -- "-e" "${TEST_TMPDIR}/mysql.argv"
+    assert_failure
+    # The query must reach mysql on stdin instead
+    run grep -F "$secret" "${TEST_TMPDIR}/mysql.stdin"
+    assert_success
+}
+
 @test "grant_privileges calls mysql with GRANT" {
     mock_command "mysql" 'exit 0'
     load_mysql_credentials

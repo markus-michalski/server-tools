@@ -61,6 +61,8 @@ cli_database() {
                 esac
             done
             [[ -z "$name" || -z "$user" ]] && cli_usage "db create" "--name <db> --user <user> [--password <pass>]"
+            # --password is visible in `ps`; allow passing it via the environment instead
+            password="${password:-${ST_DB_PASSWORD:-}}"
             create_database "$name" "$user" "$password"
             ;;
         create-for-user)
@@ -253,6 +255,11 @@ Actions:
   info            Show database details
   grant           Grant access to user
   grants          Show user grants
+
+Security:
+  --password is visible to other local users via 'ps' while the command runs.
+  For 'create', set ST_DB_PASSWORD in the environment instead, or omit it to
+  auto-generate a secure password.
 
 Run 'server-tools db <action> --help' for details.
 EOF
@@ -1004,6 +1011,8 @@ cli_user() {
                 esac
             done
             [[ -z "$username" ]] && cli_usage "user set-password" "--username <user> [--password <pass>]"
+            # --password is visible in `ps`; allow passing it via the environment instead
+            password="${password:-${ST_USER_PASSWORD:-}}"
             set_user_password "$username" "$password"
             ;;
         info)
@@ -1031,6 +1040,11 @@ Actions:
   add-key       Add SSH public key to user
   set-password  Set user password
   info          Show user details
+
+Security:
+  --password is visible to other local users via 'ps' while the command runs.
+  For 'set-password', set ST_USER_PASSWORD in the environment instead, or omit
+  it to auto-generate a secure password.
 
 Run 'server-tools user <action> --help' for details.
 EOF

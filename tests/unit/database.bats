@@ -383,6 +383,72 @@ teardown() {
     assert_output --partial "2 databases backed up"
 }
 
+# --- SQL failures propagate (issue #57) ---
+
+# mysql mock: logs every statement, answers user lookups, fails on the statement
+# containing $1
+mock_mysql_failing_on() {
+    export MYSQL_FAIL_ON="$1"
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    mock_command "mysql" '
+        echo "$*" >>"$MYSQL_LOG"
+        for arg in "$@"; do
+            [[ "$arg" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 1; exit 0; }
+            if [[ "$arg" == *"$MYSQL_FAIL_ON"* ]]; then
+                echo "ERROR 1396: statement failed"
+                exit 1
+            fi
+        done
+        exit 0
+    '
+    load_mysql_credentials
+}
+
+@test "grant and revoke helpers fail when their SQL statement fails (issue #57)" {
+    mock_mysql_failing_on "GRANT ALL"
+    run grant_privileges "shopdb" "shopuser"
+    assert_failure
+    mock_mysql_failing_on "REVOKE ALL"
+    run revoke_privileges "shopdb" "shopuser"
+    assert_failure
+    mock_mysql_failing_on "GRANT SELECT ON"
+    run grant_readonly "shopdb" "shopuser"
+    assert_failure
+    mock_mysql_failing_on "GRANT SELECT, INSERT"
+    run grant_readwrite "shopdb" "shopuser"
+    assert_failure
+}
+
+@test "drop_user_only fails when DROP USER fails (issue #57)" {
+    mock_mysql_failing_on "DROP USER"
+    run drop_user_only "shopuser"
+    assert_failure
+}
+
+@test "reassign_db_to_user restores the old grant when the new GRANT fails (issue #57)" {
+    mock_mysql_failing_on "TO 'newuser'"
+    run reassign_db_to_user "shopdb" "olduser" "newuser"
+    assert_failure
+    run grep -c "GRANT ALL PRIVILEGES .* TO 'olduser'" "$MYSQL_LOG"
+    assert_output "1"
+}
+
+@test "reassign_db_to_user stops when REVOKE fails (issue #57)" {
+    mock_mysql_failing_on "REVOKE ALL"
+    run reassign_db_to_user "shopdb" "olduser" "newuser"
+    assert_failure
+    run grep -c "GRANT ALL" "$MYSQL_LOG"
+    assert_output "0"
+}
+
+@test "delete_database warns when DROP USER fails (issue #57)" {
+    setup_delete_db
+    mock_mysql_failing_on "DROP USER"
+    export ST_AUTO_CONFIRM=true
+    run delete_database "shopdb" "shopuser" "true"
+    assert_output --partial "Failed to drop user"
+}
+
 # --- Backup before delete (issue #36) ---
 
 setup_delete_db() {

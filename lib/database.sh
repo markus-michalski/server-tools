@@ -124,7 +124,7 @@ grant_privileges() {
     escaped_db=$(mysql_escape "$db_name")
     escaped_user=$(mysql_escape "$username")
 
-    mysql_cmd "GRANT ALL PRIVILEGES ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'"
+    mysql_cmd "GRANT ALL PRIVILEGES ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'" || return 1
     mysql_cmd "FLUSH PRIVILEGES"
 }
 
@@ -138,7 +138,7 @@ revoke_privileges() {
     escaped_db=$(mysql_escape "$db_name")
     escaped_user=$(mysql_escape "$username")
 
-    mysql_cmd "REVOKE ALL PRIVILEGES ON \`${escaped_db}\`.* FROM '${escaped_user}'@'${host}'"
+    mysql_cmd "REVOKE ALL PRIVILEGES ON \`${escaped_db}\`.* FROM '${escaped_user}'@'${host}'" || return 1
     mysql_cmd "FLUSH PRIVILEGES"
 }
 
@@ -152,7 +152,7 @@ grant_readonly() {
     escaped_db=$(mysql_escape "$db_name")
     escaped_user=$(mysql_escape "$username")
 
-    mysql_cmd "GRANT SELECT ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'"
+    mysql_cmd "GRANT SELECT ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'" || return 1
     mysql_cmd "FLUSH PRIVILEGES"
 }
 
@@ -166,7 +166,7 @@ grant_readwrite() {
     escaped_db=$(mysql_escape "$db_name")
     escaped_user=$(mysql_escape "$username")
 
-    mysql_cmd "GRANT SELECT, INSERT, UPDATE, DELETE ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'"
+    mysql_cmd "GRANT SELECT, INSERT, UPDATE, DELETE ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'" || return 1
     mysql_cmd "FLUSH PRIVILEGES"
 }
 
@@ -297,7 +297,7 @@ drop_user_only() {
     local host="${2:-localhost}"
     local escaped
     escaped=$(mysql_escape "$username")
-    mysql_cmd "DROP USER IF EXISTS '${escaped}'@'${host}'"
+    mysql_cmd "DROP USER IF EXISTS '${escaped}'@'${host}'" || return 1
     mysql_cmd "FLUSH PRIVILEGES"
 }
 

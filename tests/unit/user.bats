@@ -414,7 +414,6 @@ _delete_mocks() {
     _delete_mocks
     run delete_domain_user "devuser"
     assert_success
-    run grep -n "" "${TEST_TMPDIR}/order"
     local seq
     seq=$(grep -v "^pkill$" "${TEST_TMPDIR}/order" | tr '\n' ' ')
     assert_equal "$seq" "usermod remove_acl userdel "
@@ -449,4 +448,108 @@ _delete_mocks() {
     assert_failure
     run grep -c "userdel" "${TEST_TMPDIR}/order"
     assert_output "0"
+}
+
+# --- review round 1: ACL helpers, delete preflight, create rollback ---
+
+@test "remove_acl_rules refuses an html path that is a regular file (#63)" {
+    mkdir -p "${HOME_DIR}/logs"
+    echo x >"${HOME_DIR}/html"
+    chown() { echo "chown $*" >>"${TEST_TMPDIR}/calls"; }
+    setfacl() { echo "setfacl $*" >>"${TEST_TMPDIR}/calls"; }
+    run remove_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_failure
+    [[ ! -e "${TEST_TMPDIR}/calls" ]]
+}
+
+@test "remove_acl_rules refuses an html directory that is a symlink (#63)" {
+    mkdir -p "${TEST_TMPDIR}/elsewhere" "${HOME_DIR}/logs"
+    ln -s "${TEST_TMPDIR}/elsewhere" "${HOME_DIR}/html"
+    [[ -L "${HOME_DIR}/html" ]] || skip "filesystem has no symlink support"
+    chown() { echo "chown $*" >>"${TEST_TMPDIR}/calls"; }
+    setfacl() { echo "setfacl $*" >>"${TEST_TMPDIR}/calls"; }
+    run remove_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_failure
+    [[ ! -e "${TEST_TMPDIR}/calls" ]]
+}
+
+@test "apply_acl_rules refuses a logs path that is not a directory (#63)" {
+    mkdir -p "${HOME_DIR}/html"
+    echo x >"${HOME_DIR}/logs"
+    chown() { echo "chown $*" >>"${TEST_TMPDIR}/calls"; }
+    setfacl() { echo "setfacl $*" >>"${TEST_TMPDIR}/calls"; }
+    run apply_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_failure
+    [[ ! -e "${TEST_TMPDIR}/calls" ]]
+}
+
+@test "remove_acl_rules strips the ACLs before it changes the owner, and www-data's access first (#63)" {
+    _acl_dirs
+    chown() { echo "chown $*" >>"${TEST_TMPDIR}/calls"; }
+    setfacl() { echo "setfacl $*" >>"${TEST_TMPDIR}/calls"; }
+    run remove_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_success
+    local top strip own
+    top=$(grep -n "^setfacl -x u:www-data ${HOME_DIR}/html$" "${TEST_TMPDIR}/calls" | head -1 | cut -d: -f1)
+    strip=$(grep -n "^setfacl -R -P -b ${HOME_DIR}/html$" "${TEST_TMPDIR}/calls" | head -1 | cut -d: -f1)
+    own=$(grep -n "^chown -Rh www-data:www-data ${HOME_DIR}/html$" "${TEST_TMPDIR}/calls" | head -1 | cut -d: -f1)
+    [[ -n "$top" && -n "$strip" && -n "$own" ]]
+    [[ "$top" -lt "$strip" && "$strip" -lt "$own" ]]
+}
+
+@test "delete_domain_user checks html and logs before it locks anything (#63)" {
+    _delete_mocks
+    mkdir -p "${TEST_TMPDIR}/home/logs"
+    echo x >"${TEST_TMPDIR}/home/html"
+    run delete_domain_user "devuser"
+    assert_failure
+    assert_output --partial "Nothing was changed"
+    [[ ! -e "${TEST_TMPDIR}/order" ]]
+}
+
+@test "delete_domain_user tells how to unlock the account when it stops after locking (#63)" {
+    _delete_mocks
+    remove_acl_rules() { echo "remove_acl" >>"${TEST_TMPDIR}/order"; return 1; }
+    run delete_domain_user "devuser"
+    assert_failure
+    assert_output --partial "usermod --unlock"
+}
+
+_create_mocks() {
+    export ST_AUTO_CONFIRM=true
+    ST_USER_DEFAULT_SHELL=/bin/bash
+    resolve_domain_paths() {
+        _USER_HOME="${TEST_TMPDIR}/home"
+        _USER_HTML_DIR="${_USER_HOME}/html"
+        _USER_LOGS_DIR="${_USER_HOME}/logs"
+    }
+    mkdir -p "${TEST_TMPDIR}/home/html"
+    require_root_controlled_path() { return 0; }
+    check_acl_support() { return 0; }
+    get_domain_user() { return 1; }
+    linux_user_exists() { return 1; }
+    apache_vhost_exists() { return 0; }
+    useradd() { return 0; }
+    create_ssh_dir() { return 0; }
+    apply_acl_rules() { return 1; }
+    remove_acl_rules() { echo "remove_acl" >>"${TEST_TMPDIR}/order"; return 0; }
+    userdel() { echo "userdel" >>"${TEST_TMPDIR}/order"; return 0; }
+}
+
+@test "create_domain_user gives ownership back before it removes the user after an ACL failure (#63)" {
+    _create_mocks
+    run create_domain_user "example.com" "newdev"
+    assert_failure
+    run cat "${TEST_TMPDIR}/order"
+    assert_output "remove_acl
+userdel"
+}
+
+@test "create_domain_user keeps the user when ownership cannot be given back (#63)" {
+    _create_mocks
+    remove_acl_rules() { echo "remove_acl" >>"${TEST_TMPDIR}/order"; return 1; }
+    run create_domain_user "example.com" "newdev"
+    assert_failure
+    assert_output --partial "NOT removed"
+    [[ "$(grep -c '^userdel$' "${TEST_TMPDIR}/order")" == "0" ]]
 }

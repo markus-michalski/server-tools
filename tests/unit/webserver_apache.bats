@@ -748,4 +748,7 @@ EOF
     assert_success
     assert_output --partial "+SymLinksIfOwnerMatch"
     refute_output --partial "+FollowSymLinks"
+    # Debian's apache2.conf sets FollowSymLinks for /var/www/; the vhost has to
+    # switch it off explicitly, or the owner check can be skipped
+    assert_output --partial "-FollowSymLinks"
 }

@@ -444,9 +444,26 @@ CERTBOT_EOF
 }
 
 @test "check_expiring_soon rejects an injection-style days value (#64)" {
-    run check_expiring_soon 'a[$(touch /tmp/pwned-64)]'
+    run check_expiring_soon 'a[$(touch '"${TEST_TMPDIR}"'/pwned-64)]'
     assert_failure
-    [[ ! -e /tmp/pwned-64 ]]
+    assert_output --partial "Invalid days"
+    [[ ! -e "${TEST_TMPDIR}/pwned-64" ]]
+}
+
+@test "check_expiring_soon rejects leading zeros, which bash would read as octal (#64)" {
+    run check_expiring_soon "08"
+    assert_failure
+    assert_output --partial "Invalid days"
+    run check_expiring_soon "010"
+    assert_failure
+}
+
+@test "check_expiring_soon accepts 0 and plain numbers (#64)" {
+    export ST_NO_LETSENCRYPT=1
+    run check_expiring_soon "0"
+    refute_output --partial "Invalid days"
+    run check_expiring_soon "30"
+    refute_output --partial "Invalid days"
 }
 
 # --- #65: DNS provider is validated on every path ---

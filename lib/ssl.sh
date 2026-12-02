@@ -189,8 +189,9 @@ list_certificates() {
 check_expiring_soon() {
     local days="${1:-30}"
 
-    # The value is used in arithmetic, so only plain non-negative integers pass
-    if [[ ! "$days" =~ ^[0-9]{1,6}$ ]]; then
+    # The value is used in arithmetic, so only plain non-negative integers pass.
+    # No leading zeros: bash would read "08" as an invalid octal number.
+    if [[ ! "$days" =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
         log_error "Invalid days value: $days (expected a non-negative integer)"
         return 1
     fi

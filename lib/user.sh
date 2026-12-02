@@ -159,12 +159,18 @@ remove_acl_rules() {
     # error: files left owned by the user's UID would fall to whoever gets
     # that UID next.
     if [[ -d "$html_dir" ]]; then
-        chown -Rh www-data:www-data "$html_dir" || {
-            log_error "Could not restore ownership of $html_dir"
-            return 1
-        }
+        # The webserver's PHP (www-data) has write access through an ACL and keeps
+        # running while this happens. Take that access away from the top
+        # directory first so it cannot rename the directories being walked, then
+        # strip the ACLs, and only then hand the tree over. This narrows the
+        # window; code running as www-data can still change files inside the tree.
+        setfacl -x "u:www-data" "$html_dir" 2>/dev/null || true
         setfacl -R -P -b "$html_dir" || {
             log_error "Could not remove the ACLs of $html_dir"
+            return 1
+        }
+        chown -Rh www-data:www-data "$html_dir" || {
+            log_error "Could not restore ownership of $html_dir"
             return 1
         }
     fi
@@ -396,6 +402,16 @@ delete_domain_user() {
 
     resolve_domain_paths "$domain" || return 1
 
+    # Check before the account is locked: a layout that remove_acl_rules refuses
+    # must not leave the user locked out with its processes killed
+    local dir
+    for dir in "$_USER_HTML_DIR" "$_USER_LOGS_DIR"; do
+        if [[ -L "$dir" || (-e "$dir" && ! -d "$dir") ]]; then
+            log_error "Not a plain directory (symlink or file): $dir. Nothing was changed."
+            return 1
+        fi
+    done
+
     echo "WARNING: This will delete user '$username' and restore '$domain' to www-data ownership."
     echo "  Files in ${_USER_HTML_DIR}/ will NOT be deleted, only re-owned."
     confirm "Delete user '$username'?" || {
@@ -424,13 +440,13 @@ delete_domain_user() {
         wait_count=$((wait_count + 1))
     done
     if pgrep -u "$username" >/dev/null 2>&1; then
-        log_error "Processes of '$username' are still running. The account is locked; ownership and the user were not changed."
+        log_error "Processes of '$username' are still running. The account is locked; ownership and the user were not changed. To unlock it: usermod --unlock --expiredate '' $username"
         return 1
     fi
 
     # 3. Remove ACLs and restore ownership (before deleting user, so UID resolves)
     if ! remove_acl_rules "$username" "$_USER_HTML_DIR" "$_USER_LOGS_DIR"; then
-        log_error "Ownership could not be restored. The account is locked but still exists: files owned by it must not be orphaned."
+        log_error "Ownership could not be restored. The account is locked but still exists: files owned by it must not be orphaned. To unlock it: usermod --unlock --expiredate '' $username"
         return 1
     fi
 

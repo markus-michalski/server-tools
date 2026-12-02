@@ -118,6 +118,26 @@ create_user_only() {
     mysql_cmd "CREATE USER IF NOT EXISTS '${escaped_user}'@'${host}' IDENTIFIED BY '${escaped_pass}'"
 }
 
+# Earlier versions granted on the plain database name. For a name with "_" or
+# "%" MySQL keeps that as a separate entry from the escaped one, and the escaped
+# entry (the more specific one) wins: left in place, an old grant would silently
+# stop applying. After a new grant the old one is therefore removed, so the user
+# ends up with exactly the privileges that were just granted. Nothing to remove
+# is not an error; the new grant is already in place when this runs.
+_revoke_plain_name_grant() {
+    local db_name="$1"
+    local username="$2"
+    local host="${3:-localhost}"
+    local plain escaped_pattern escaped_user
+
+    plain=$(mysql_escape "$db_name")
+    escaped_pattern=$(mysql_grant_db_escape "$db_name")
+    [[ "$plain" != "$escaped_pattern" ]] || return 0
+    escaped_user=$(mysql_escape "$username")
+
+    mysql_cmd "REVOKE ALL PRIVILEGES ON \`${plain}\`.* FROM '${escaped_user}'@'${host}'" >/dev/null 2>&1 || true
+}
+
 # Grant all privileges on a database to a user
 grant_privileges() {
     local db_name="$1"
@@ -129,6 +149,7 @@ grant_privileges() {
     escaped_user=$(mysql_escape "$username")
 
     mysql_cmd "GRANT ALL PRIVILEGES ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'" || return 1
+    _revoke_plain_name_grant "$db_name" "$username" "$host"
     mysql_cmd "FLUSH PRIVILEGES"
 }
 
@@ -154,7 +175,7 @@ revoke_privileges() {
         if output_plain=$(mysql_cmd "REVOKE ALL PRIVILEGES ON \`${escaped_db}\`.* FROM '${escaped_user}'@'${host}'"); then
             revoked=0
         else
-            # keep the message of the escaped attempt unless that one worked
+            # neither form could be revoked: report the error of the plain attempt
             [[ $revoked -eq 0 ]] || output="$output_plain"
         fi
     fi
@@ -176,6 +197,7 @@ grant_readonly() {
     escaped_user=$(mysql_escape "$username")
 
     mysql_cmd "GRANT SELECT ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'" || return 1
+    _revoke_plain_name_grant "$db_name" "$username" "$host"
     mysql_cmd "FLUSH PRIVILEGES"
 }
 
@@ -190,6 +212,7 @@ grant_readwrite() {
     escaped_user=$(mysql_escape "$username")
 
     mysql_cmd "GRANT SELECT, INSERT, UPDATE, DELETE ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'" || return 1
+    _revoke_plain_name_grant "$db_name" "$username" "$host"
     mysql_cmd "FLUSH PRIVILEGES"
 }
 
@@ -241,87 +264,169 @@ _dump_stream() {
     esac
 }
 
-# Read a SQL dump on stdin and stop at the first line that a restore of ONE
-# database has no business running: mysql client commands (\! and system run
-# shell commands, source and \. read files), account, privilege and server
-# statements, file access, and statements aimed at another database. Prints
-# "line <n>: <reason>" and returns 1 on a finding.
+# Read a SQL dump on stdin and stop at the first statement that a restore of ONE
+# database has no business running. Prints "line <n>: <reason>" and returns 1.
 #
-# This is a guard for the usual dangerous constructs, not a sandbox: the
-# restore still runs with the administrative MySQL account, and a statement
-# that names another database in a qualified table name is not caught.
+# Quoted strings and comments are removed first, then the dump is cut into
+# statements (at ";" and at a DELIMITER set by the dump), so a forbidden
+# statement is found wherever it sits: behind another statement on the same line,
+# after a comment, or split over several lines. Refused: mysql client commands,
+# account, privilege and server statements, prepared statements, events, file
+# access, SET of global variables, and statements aimed at another database.
+#
+# This is a guard against the usual dangerous constructs, NOT a security
+# boundary. The restore still runs with the administrative MySQL account: a
+# table name qualified with another database, a DEFINER clause, or SQL that
+# this scan does not model are not caught. Do not restore dumps of people you
+# do not trust. A string that runs over several lines is not supported and is
+# refused; --trust-dump skips this scan for a dump that is known to be good.
 _dump_guard() {
     local db_name="$1"
-    LC_ALL=C awk -v target="$db_name" '
-        function fail(why) {
-            printf "line %d: %s\n", NR, why
-            exit 1
+    local prog
+    read -r -d '' prog <<'AWK' || true
+function fail(why) {
+    printf "line %d: %s\n", NR, why
+    exit 1
+}
+function repl(s, lit,    out, p) {
+    out = ""
+    while ((p = index(s, lit)) > 0) {
+        out = out substr(s, 1, p - 1) ";"
+        s = substr(s, p + length(lit))
+    }
+    return out s
+}
+function check(s,    t, off, rest, name, q) {
+    gsub(/[ \t\r\n]+/, " ", s)
+    sub(/^ /, "", s)
+    sub(/ $/, "", s)
+    if (s == "") return
+    t = tolower(s)
+    if (t ~ /^(system|source|shell|connect|tee|notee|pager|nopager|rehash|edit|ego|prompt|exit|quit) /) {
+        fail("mysql client command in dump")
+    }
+    if (t ~ /^(prepare|execute|deallocate) /) {
+        fail("prepared statement in dump")
+    }
+    if (t ~ /^(grant|revoke|shutdown)( |$)/ || t ~ /^set password/ || t ~ /^(create|alter|drop) (user|server|role|resource) / || t ~ /^rename user / || t ~ /^(install|uninstall|kill|reset|flush|purge|change) / || t ~ /^(start|stop) (slave|replica|group_replication)/) {
+        fail("account, privilege or server statement in dump")
+    }
+    if (t ~ /^(create|alter) (definer ?= ?[^ ]+ )?event /) {
+        fail("event in dump")
+    }
+    if (t ~ /^set / && t ~ /(^| |,)(@@)?(global|persist|persist_only)[ .]/ && t !~ /^set @@global\.gtid_purged ?=( ?\003)+$/) {
+        fail("account, privilege or server statement in dump")
+    }
+    if (t ~ /^load data/ || t ~ /into (outfile|dumpfile)/ || t ~ /load_file ?\(/ || t ~ /^create .* soname /) {
+        fail("file access in dump")
+    }
+    if (t ~ /^alter (database|schema) /) {
+        if (t !~ /^alter (database|schema) [^ ]+( (default )?(character set|charset|collate) ?=? ?[a-z0-9_]+)+$/) {
+            fail("ALTER DATABASE other than character set or collation")
         }
-        function strip(s) {
-            gsub(/\/\*[mM]?![0-9]*/, "", s)
-            gsub(/\*\//, "", s)
-            sub(/^[ \t]+/, "", s)
-            return s
+    }
+    if (match(t, /^(use|create (database|schema)|drop (database|schema)) /)) {
+        off = RLENGTH
+        rest = substr(t, off + 1)
+        if (match(rest, /^if (not )?exists /)) {
+            off += RLENGTH
         }
-        {
-            plain = $0
-            gsub(/\\\\/, "", plain)
-            if (plain ~ /^[ \t]*\\/ || plain ~ /\\[!.]/) {
-                fail("mysql client command in dump")
-            }
-            if (tolower($0) ~ /^[ \t]*(insert|replace)[ \t]/ || $0 ~ /^[ \t]*\(/) {
-                next
-            }
-            n = split(tolower($0), frag, ";")
-            split($0, orig, ";")
-            for (i = 1; i <= n; i++) {
-                f = strip(frag[i])
-                o = strip(orig[i])
-                if (f ~ /^(system|source|shell)[ \t]/) {
-                    fail("mysql client command in dump")
-                }
-                if (f ~ /^(grant|revoke|shutdown)([ \t]|$)/ || f ~ /^set[ \t]+password/ || f ~ /^set[ \t]+(global|persist|persist_only)[ \t]/ || f ~ /^(create|alter|drop)[ \t]+(user|server|role|resource)/ || f ~ /^rename[ \t]+user/ || f ~ /^(install|uninstall|kill|reset|flush|purge|change)[ \t]/ || f ~ /^(start|stop)[ \t]+(slave|replica|group_replication)/) {
-                    fail("account, privilege or server statement in dump")
-                }
-                if (f ~ /^set[ \t]+@@(global|persist|persist_only)\./ && f !~ /^set[ \t]+@@global\.gtid_purged/) {
-                    fail("account, privilege or server statement in dump")
-                }
-                if (f ~ /^load[ \t]+data/ || f ~ /into[ \t]+(outfile|dumpfile)/ || f ~ /load_file[ \t]*\(/ || (f ~ /^create[ \t]/ && f ~ /[ \t]soname[ \t]/)) {
-                    fail("file access in dump")
-                }
-                if (match(f, /^(use|(create|drop|alter)[ \t]+(database|schema))[ \t]+/)) {
-                    f = substr(f, RLENGTH + 1)
-                    o = substr(o, RLENGTH + 1)
-                    if (match(f, /^if[ \t]+(not[ \t]+)?exists[ \t]+/)) {
-                        o = substr(o, RLENGTH + 1)
-                    }
-                    if (substr(o, 1, 1) == "`") {
-                        o = substr(o, 2)
-                        o = substr(o, 1, index(o, "`") - 1)
-                    } else {
-                        sub(/[ \t].*$/, "", o)
-                    }
-                    if (o != target) {
-                        fail("statement targets another database")
-                    }
-                }
-            }
+        name = substr(s, off + 1)
+        if (substr(name, 1, 1) == "`") {
+            name = substr(name, 2)
+            q = index(name, "`")
+            name = (q > 0) ? substr(name, 1, q - 1) : name
+        } else {
+            sub(/[ (].*$/, "", name)
         }
-    '
+        if (name != target) {
+            fail("statement targets another database")
+        }
+    }
+}
+BEGIN {
+    delim = ";"
+    buf = ""
+}
+{
+    line = $0
+    sub(/\r$/, "", line)
+    if (tolower(line) ~ /^[ \t]*delimiter[ \t]/) {
+        delim = line
+        sub(/^[ \t]*[Dd][Ee][Ll][Ii][Mm][Ii][Tt][Ee][Rr][ \t]+/, "", delim)
+        sub(/[ \t]+$/, "", delim)
+        next
+    }
+    if (line ~ /^[ \t]*(--|#)/) next
+    gsub(/'([^'\\]|\\.|'')*'/, "\003", line)
+    gsub(/"([^"\\]|\\.|"")*"/, "\003", line)
+    sub(/(^|[ \t])--[ \t].*$/, " ", line)
+    gsub(/\/\*[mM]?![0-9]*/, "\001", line)
+    gsub(/\/\*([^*]|\*+[^*\/])*\*+\//, " ", line)
+    gsub(/\001/, " ", line)
+    gsub(/\*\//, " ", line)
+    if (line ~ /['"]/) {
+        fail("a string runs over several lines (use --trust-dump if the dump is known to be good)")
+    }
+    if (line ~ /\\/) {
+        fail("mysql client command in dump")
+    }
+    if (delim != ";") line = repl(line, delim)
+    n = split(line, part, ";")
+    for (i = 1; i < n; i++) {
+        buf = buf " " part[i]
+        check(buf)
+        buf = ""
+    }
+    buf = buf " " part[n]
+}
+END {
+    check(buf)
+}
+AWK
+    LC_ALL=C awk -v target="$db_name" "$prog"
 }
 
-# Refuse to restore a dump that fails _dump_guard (see there). The whole dump
-# is read before anything is sent to mysql, so nothing is half-applied.
+# Refuse to restore a dump that fails _dump_guard (see there). The scan reads the
+# private copy that is restored afterwards, so the file cannot change in between.
+# ST_TRUST_DUMP=true skips the scan.
 check_dump_safe() {
     local db_name="$1"
-    local dump_file="$2"
+    local copy="$2"
+    local dump_file="$3"
     local finding
 
-    if ! finding=$(
-        set -o pipefail
-        _dump_stream "$dump_file" | _dump_guard "$db_name"
-    ); then
-        log_error "Refusing to restore $dump_file: ${finding:-the dump could not be read}"
+    if [[ "${ST_TRUST_DUMP:-false}" == "true" ]]; then
+        log_warn "Restoring $dump_file without scanning it (--trust-dump)"
+        return 0
+    fi
+
+    if ! finding=$(_dump_guard "$db_name" <"$copy"); then
+        log_error "Refusing to restore $dump_file: ${finding:-the scan could not be completed}"
+        log_error "If this dump is known to be good, run it again with --trust-dump."
+        return 1
+    fi
+}
+
+# The restore itself: the dump is unpacked ONCE into a private copy, scanned,
+# and restored from that copy. --local-infile=0 and --binary-mode switch off the
+# mysql client commands that read files or run programs.
+_restore_from_copy() {
+    local db_name="$1"
+    local dump_file="$2"
+    local copy="$3"
+
+    if ! _dump_stream "$dump_file" >"$copy"; then
+        log_error "Could not read $dump_file"
+        return 1
+    fi
+
+    check_dump_safe "$db_name" "$copy" "$dump_file" || return 1
+
+    local rc=0
+    "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --local-infile=0 --binary-mode "$db_name" <"$copy" 2>&1 || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        log_error "Restore failed for $dump_file (exit code: $rc)"
         return 1
     fi
 }
@@ -330,7 +435,7 @@ restore_dump() {
     local db_name="$1"
     local dump_file="$2"
 
-    # Validate format before running (avoids early return inside subshell)
+    # Validate format before running
     case "$dump_file" in
         *.sql.gz | *.sql.zip | *.sql) ;;
         *)
@@ -339,30 +444,17 @@ restore_dump() {
             ;;
     esac
 
-    check_dump_safe "$db_name" "$dump_file" || return 1
-
-    # Run in subshell to scope pipefail; use raw db_name as CLI arg (not SQL-escaped).
-    # --local-infile=0: a dump must not be able to read files of the machine.
-    local rc=0
-    (
-        set -o pipefail
-        case "$dump_file" in
-            *.sql.gz)
-                gunzip -c "$dump_file" | "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --local-infile=0 "$db_name" 2>&1
-                ;;
-            *.sql.zip)
-                unzip -p "$dump_file" | "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --local-infile=0 "$db_name" 2>&1
-                ;;
-            *.sql)
-                "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --local-infile=0 "$db_name" <"$dump_file" 2>&1
-                ;;
-        esac
-    ) || rc=$?
-
-    if [[ $rc -ne 0 ]]; then
-        log_error "Restore failed for $dump_file (exit code: $rc)"
+    local tmp_dir="${ST_RESTORE_TMPDIR:-${TMPDIR:-/tmp}}"
+    local copy
+    if ! copy=$(umask 077 && mktemp "${tmp_dir%/}/st-restore.XXXXXX"); then
+        log_error "Cannot create a temporary file in $tmp_dir (set ST_RESTORE_TMPDIR)"
         return 1
     fi
+
+    local rc=0
+    _restore_from_copy "$db_name" "$dump_file" "$copy" || rc=$?
+    rm -f -- "$copy"
+    return "$rc"
 }
 
 # Export a database to a specific file path

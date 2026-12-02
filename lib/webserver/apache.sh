@@ -55,7 +55,7 @@ apache_generate_vhost_config() {
     DocumentRoot ${docroot}
 
     <Directory ${docroot}>
-        Options -Indexes +SymLinksIfOwnerMatch
+        Options -Indexes -FollowSymLinks +SymLinksIfOwnerMatch
         AllowOverride All
         Require all granted
     </Directory>

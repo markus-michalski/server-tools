@@ -16,15 +16,15 @@ uninstall: ## Remove server-tools from system (requires root)
 setup-tests: ## Install BATS test dependencies
 	@if [ ! -d tests/libs/bats-support ]; then \
 		echo "Installing bats-support..."; \
-		git init -q tests/libs/bats-support && git -C tests/libs/bats-support fetch -q --depth 1 https://github.com/bats-core/bats-support.git 24a72e14349690bcbf7c151b9d2d1cdd32d36eb1 && git -C tests/libs/bats-support checkout -q FETCH_HEAD || { rm -rf tests/libs/bats-support; exit 1; }; \
+		git init -q tests/libs/bats-support && git -C tests/libs/bats-support fetch -q --depth 1 https://github.com/bats-core/bats-support.git 787ac476d4d9d04562a0e0732bf1ba8f751e67a1 && git -C tests/libs/bats-support checkout -q FETCH_HEAD || { rm -rf tests/libs/bats-support; exit 1; }; \
 	fi
 	@if [ ! -d tests/libs/bats-assert ]; then \
 		echo "Installing bats-assert..."; \
-		git init -q tests/libs/bats-assert && git -C tests/libs/bats-assert fetch -q --depth 1 https://github.com/bats-core/bats-assert.git f1e9280eaae8f86cbe278a687e6ba755bc802c1a && git -C tests/libs/bats-assert checkout -q FETCH_HEAD || { rm -rf tests/libs/bats-assert; exit 1; }; \
+		git init -q tests/libs/bats-assert && git -C tests/libs/bats-assert fetch -q --depth 1 https://github.com/bats-core/bats-assert.git dc1aa63fbca9f51f63caf5a80258fc9fd41b581a && git -C tests/libs/bats-assert checkout -q FETCH_HEAD || { rm -rf tests/libs/bats-assert; exit 1; }; \
 	fi
 	@if [ ! -d tests/libs/bats-file ]; then \
 		echo "Installing bats-file..."; \
-		git init -q tests/libs/bats-file && git -C tests/libs/bats-file fetch -q --depth 1 https://github.com/bats-core/bats-file.git 13ad5e2ffcc360281432db3d43a306f7b3667d60 && git -C tests/libs/bats-file checkout -q FETCH_HEAD || { rm -rf tests/libs/bats-file; exit 1; }; \
+		git init -q tests/libs/bats-file && git -C tests/libs/bats-file fetch -q --depth 1 https://github.com/bats-core/bats-file.git 6bee58bec7c2f4aed1a7425ccd4bdc42b4a84599 && git -C tests/libs/bats-file checkout -q FETCH_HEAD || { rm -rf tests/libs/bats-file; exit 1; }; \
 	fi
 	@echo "Test dependencies ready"
 

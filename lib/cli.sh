@@ -57,10 +57,14 @@ cli_database() {
                         password="$2"
                         shift 2
                         ;;
+                    --password-stdin)
+                        IFS= read -r password || true
+                        shift
+                        ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$name" || -z "$user" ]] && cli_usage "db create" "--name <db> --user <user> [--password <pass>]"
+            [[ -z "$name" || -z "$user" ]] && cli_usage "db create" "--name <db> --user <user> [--password <pass> | --password-stdin]"
             # --password is visible in `ps`; allow passing it via the environment instead
             password="${password:-${ST_DB_PASSWORD:-}}"
             create_database "$name" "$user" "$password"
@@ -138,10 +142,14 @@ cli_database() {
                         file="$2"
                         shift 2
                         ;;
+                    --trust-dump)
+                        ST_TRUST_DUMP=true
+                        shift
+                        ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$name" || -z "$file" ]] && cli_usage "db restore" "--name <db> --file <path>"
+            [[ -z "$name" || -z "$file" ]] && cli_usage "db restore" "--name <db> --file <path> [--trust-dump]"
             restore_database "$name" "$file"
             ;;
         import)
@@ -156,10 +164,14 @@ cli_database() {
                         file="$2"
                         shift 2
                         ;;
+                    --trust-dump)
+                        ST_TRUST_DUMP=true
+                        shift
+                        ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$name" || -z "$file" ]] && cli_usage "db import" "--name <db> --file <path>"
+            [[ -z "$name" || -z "$file" ]] && cli_usage "db import" "--name <db> --file <path> [--trust-dump]"
             import_database "$name" "$file"
             ;;
         export)
@@ -177,7 +189,7 @@ cli_database() {
                     *) shift ;;
                 esac
             done
-            [[ -z "$name" ]] && cli_usage "db export" "--name <db> [--output <path>]"
+            [[ -z "$name" ]] && cli_usage "db export" "--name <db> [--output </absolute/path/to/new-file.sql[.gz]>]"
             export_db_to_file "$name" "$output"
             ;;
         list)
@@ -258,8 +270,14 @@ Actions:
 
 Security:
   --password is visible to other local users via 'ps' while the command runs.
-  For 'create', set ST_DB_PASSWORD in the environment instead, or omit it to
-  auto-generate a secure password.
+  For 'create', pipe the password in with --password-stdin, or set
+  ST_DB_PASSWORD (sudo removes it unless you run
+  'sudo --preserve-env=ST_DB_PASSWORD server-tools ...'), or omit the
+  password to auto-generate a secure one.
+  'restore' and 'import' scan the dump and refuse dangerous statements; pass
+  --trust-dump to skip that scan for a dump you know to be good.
+  'export --output' needs an absolute path to a new file in a directory only
+  root can change.
 
 Run 'server-tools db <action> --help' for details.
 EOF
@@ -1007,10 +1025,14 @@ cli_user() {
                         password="$2"
                         shift 2
                         ;;
+                    --password-stdin)
+                        IFS= read -r password || true
+                        shift
+                        ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$username" ]] && cli_usage "user set-password" "--username <user> [--password <pass>]"
+            [[ -z "$username" ]] && cli_usage "user set-password" "--username <user> [--password <pass> | --password-stdin]"
             # --password is visible in `ps`; allow passing it via the environment instead
             password="${password:-${ST_USER_PASSWORD:-}}"
             set_user_password "$username" "$password"
@@ -1043,8 +1065,10 @@ Actions:
 
 Security:
   --password is visible to other local users via 'ps' while the command runs.
-  For 'set-password', set ST_USER_PASSWORD in the environment instead, or omit
-  it to auto-generate a secure password.
+  For 'set-password', pipe the password in with --password-stdin, or set
+  ST_USER_PASSWORD (sudo removes it unless you run
+  'sudo --preserve-env=ST_USER_PASSWORD server-tools ...'), or omit the
+  password to auto-generate a secure one.
 
 Run 'server-tools user <action> --help' for details.
 EOF

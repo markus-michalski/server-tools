@@ -259,7 +259,9 @@ dump_database() {
 # into sandbox mode, which --binary-mode does as well, but a client started with
 # --binary-mode stops on it with "Unknown command '\-'" (MDEV-34395), so
 # without this a restore of this tool's own exports would fail. Only the exact
-# first line is dropped.
+# first line is dropped, so that no line of data can ever be altered. A file made
+# by joining several MariaDB dumps (or a .sql.zip with several of them) still
+# stops at the second such line with "Unknown command"; remove that line.
 _without_sandbox_line() {
     sed -E '1{/^\/\*M?!999999\\- enable the sandbox mode \*\/[[:space:]]*$/d}'
 }

@@ -976,8 +976,19 @@ _restore_recorder() {
     export SUBPID_FILE="${TEST_TMPDIR}/subpid"
     load_mysql_credentials
     require_root_controlled_path() { return 0; }
-    local sig
+    # A shell that was started with SIGINT ignored (a background job, some job
+    # runners) cannot trap it, and neither can its subshells: the INT half then
+    # tests nothing, so it is left out there
+    local sigign=0 sig
+    if [[ -r /proc/$$/status ]]; then
+        sigign=$(awk '/^SigIgn:/ { print $2 }' /proc/$$/status)
+        (((0x${sigign:-0} & 2) != 0)) && sigign=1 || sigign=0
+    fi
     for sig in INT TERM; do
+        if [[ "$sig" == "INT" && "$sigign" == "1" ]]; then
+            echo "# SIGINT is ignored in this environment: INT not tested" >&3
+            continue
+        fi
         export SIGNAL="$sig"
         mock_command "mysqldump" 'echo "$PPID" >"$SUBPID_FILE"; kill -"$SIGNAL" "$PPID"; sleep 1'
         # Only the subshell that runs the dump may remove the file: the cleanup of
@@ -1013,6 +1024,16 @@ _restore_recorder() {
     run cat "${TEST_TMPDIR}/mysql.stdin"
     refute_output --partial "sandbox"
     assert_output --partial "CREATE TABLE t"
+}
+
+@test "restore_dump drops the sandbox line from zip dumps too (#60)" {
+    _restore_recorder
+    mock_command "unzip" 'printf "%s\n" "/*M!999999\\- enable the sandbox mode */" "CREATE TABLE t (a int);"'
+    echo zip >"${TEST_TMPDIR}/d.sql.zip"
+    run restore_dump "mydb" "${TEST_TMPDIR}/d.sql.zip"
+    assert_success
+    run cat "${TEST_TMPDIR}/mysql.stdin"
+    assert_output "CREATE TABLE t (a int);"
 }
 
 @test "restore_dump leaves every other line alone, also a later sandbox-like one (#60)" {

@@ -460,3 +460,9 @@ teardown() {
     after_lines=$(wc -l < "$config")
     [[ "$after_lines" -eq $((before_lines + 2)) ]]
 }
+
+@test "nginx_generate_vhost_config serves symlinks only when the owner matches (#61)" {
+    run nginx_generate_vhost_config "example.com" "" "8.3" "/var/www/example.com/html"
+    assert_success
+    assert_output --partial 'disable_symlinks if_not_owner from=$document_root;'
+}

@@ -212,6 +212,31 @@ rotation), it assigns them to its worker user. The directory stays root's.
 Programs that read domain logs through the `www-data` group need membership in
 `adm` instead.
 
+### Separation between domains
+
+What the tool provides:
+
+- Each domain has its own directory, logs and (optionally) an SSH user whose
+  files are limited to that domain's `html/`.
+- New vhosts only follow symlinks whose owner also owns the target
+  (`SymLinksIfOwnerMatch` for Apache, `disable_symlinks if_not_owner` for
+  Nginx), so a domain user cannot publish another domain's files through a link.
+  Existing vhost files are not rewritten. Apache still honours `.htaccess`
+  (`AllowOverride All`), which can switch the option back on.
+
+What it does not provide:
+
+- All domains of a PHP version share one PHP-FPM pool and run as `www-data`.
+  PHP code of one site can read and write every other site's `html/` and
+  everything else `www-data` can reach. This tool does not create a pool per
+  domain, and it does not set `open_basedir`.
+- SSH users are not jailed. Whether one domain user can read another domain's
+  files depends on the file modes in that domain; the tool does not remove the
+  `other` permission bits of the domain directory.
+
+If sites of different owners must not see each other, run them on separate
+servers or containers, or set up one PHP-FPM pool per domain yourself.
+
 ## Database Credentials
 
 When creating databases, credential files are saved to `ST_CREDENTIAL_DIR` (default: `/root/db-credentials/`). Each file includes:

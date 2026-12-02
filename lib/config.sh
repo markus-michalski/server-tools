@@ -58,6 +58,11 @@ ST_BACKUP_RETENTION_DAYS="${ST_BACKUP_RETENTION_DAYS:-30}"
 
 # Database backups
 ST_DB_BACKUP_DIR="${ST_DB_BACKUP_DIR:-/root/db-backups}"
+# Directory for the private, short-lived copy of an unpacked dump that
+# db restore/import scan and restore from. Only root may be able to change it
+# (or it must be sticky and owned by root, like /var/tmp), and it needs as much
+# free space as the unpacked dump.
+ST_RESTORE_TMPDIR="${ST_RESTORE_TMPDIR:-/var/tmp}"
 
 # SSL / Certbot
 ST_CERTBOT_EMAIL="${ST_CERTBOT_EMAIL:-}"

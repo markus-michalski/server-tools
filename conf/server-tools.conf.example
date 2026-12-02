@@ -19,6 +19,12 @@
 # Database backup directory (for dump/export operations)
 #ST_DB_BACKUP_DIR="/root/db-backups"
 
+# Directory for the temporary, unpacked copy of a dump that `db restore` and
+# `db import` scan and restore from. It needs as much free space as the unpacked
+# dump, and only root may be able to change it (a sticky directory owned by root,
+# such as /var/tmp, is fine). The copy is removed when the restore ends.
+#ST_RESTORE_TMPDIR="/var/tmp"
+
 # --- Webserver backend ---
 
 # Which webserver backend to use for vhost management: "apache" or "nginx".

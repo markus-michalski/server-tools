@@ -701,3 +701,23 @@ teardown() {
     cli_database import --name mydb --file /tmp/x.sql --trust-dump
     assert_equal "$(cat "${TEST_TMPDIR}/trust")" "truetrue"
 }
+
+# --- review round 2: --password-stdin without a password ---
+
+@test "cli_database create fails when --password-stdin gets no password (#45)" {
+    create_database() { echo called >"${TEST_TMPDIR}/called"; }
+    export ST_DB_PASSWORD="fallbackFromEnv1"
+    run cli_database create --name mydb --user myuser --password-stdin </dev/null
+    assert_failure
+    assert_output --partial "no password"
+    [[ ! -e "${TEST_TMPDIR}/called" ]]
+}
+
+@test "cli_user set-password fails when --password-stdin gets no password (#45)" {
+    set_user_password() { echo called >"${TEST_TMPDIR}/called"; }
+    export ST_USER_PASSWORD="fallbackFromEnv1"
+    run cli_user set-password --username alice --password-stdin </dev/null
+    assert_failure
+    assert_output --partial "no password"
+    [[ ! -e "${TEST_TMPDIR}/called" ]]
+}

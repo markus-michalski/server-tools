@@ -32,6 +32,26 @@ cli_usage() {
     exit 1
 }
 
+# Read a password for --password-stdin and print it. On a terminal it is asked
+# for without echo; otherwise the first line of stdin is used. An empty password
+# is an error: the caller asked for stdin explicitly, so the tool must not fall
+# back to an environment variable or generate one.
+read_password_stdin() {
+    local pw=""
+
+    if [[ -t 0 ]]; then
+        IFS= read -rs -p "Password: " pw || true
+        echo >&2
+    else
+        IFS= read -r pw || true
+    fi
+    if [[ -z "$pw" ]]; then
+        log_error "--password-stdin: no password was given on stdin"
+        return 1
+    fi
+    printf '%s' "$pw"
+}
+
 # =============================================================================
 # DATABASE CLI
 # =============================================================================
@@ -58,7 +78,7 @@ cli_database() {
                         shift 2
                         ;;
                     --password-stdin)
-                        IFS= read -r password || true
+                        password=$(read_password_stdin) || return 1
                         shift
                         ;;
                     *) shift ;;
@@ -1026,7 +1046,7 @@ cli_user() {
                         shift 2
                         ;;
                     --password-stdin)
-                        IFS= read -r password || true
+                        password=$(read_password_stdin) || return 1
                         shift
                         ;;
                     *) shift ;;

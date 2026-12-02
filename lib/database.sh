@@ -267,48 +267,156 @@ _dump_stream() {
 # Read a SQL dump on stdin and stop at the first statement that a restore of ONE
 # database has no business running. Prints "line <n>: <reason>" and returns 1.
 #
-# Quoted strings and comments are removed first, then the dump is cut into
-# statements (at ";" and at a DELIMITER set by the dump), so a forbidden
-# statement is found wherever it sits: behind another statement on the same line,
-# after a comment, or split over several lines. Refused: mysql client commands,
-# account, privilege and server statements, prepared statements, events, file
-# access, SET of global variables, and statements aimed at another database.
+# The dump is read the way the mysql client reads it: one pass from left to
+# right that knows quoted strings, `identifiers`, "-- " and "#" comments,
+# block comments over several lines and /*! versioned */ comments, then cut
+# into statements at ";" or at a DELIMITER set by the dump. Every statement is
+# checked, wherever it sits: behind another statement on the same line, after a
+# comment, split over several lines. Refused: mysql client commands, account,
+# privilege and server statements, prepared statements (outside a routine
+# body), events, file access, SET of global variables, and statements aimed at
+# another database.
 #
 # This is a guard against the usual dangerous constructs, NOT a security
 # boundary. The restore still runs with the administrative MySQL account: a
 # table name qualified with another database, a DEFINER clause, or SQL that
 # this scan does not model are not caught. Do not restore dumps of people you
-# do not trust. A string that runs over several lines is not supported and is
-# refused; --trust-dump skips this scan for a dump that is known to be good.
+# do not trust. A string that runs over several lines is refused;
+# --trust-dump skips this scan for a dump that is known to be good.
 _dump_guard() {
     local db_name="$1"
     local prog
     read -r -d '' prog <<'AWK' || true
 function fail(why) {
-    printf "line %d: %s\n", NR, why
+    if (!failed) printf "line %d: %s\n", NR, why
+    failed = 1
     exit 1
 }
-function repl(s, lit,    out, p) {
-    out = ""
-    while ((p = index(s, lit)) > 0) {
-        out = out substr(s, 1, p - 1) ";"
-        s = substr(s, p + length(lit))
-    }
-    return out s
+function nextq(s, q) {
+    if (q == "'") return match(s, /['\\]/)
+    return match(s, /["\\]/)
 }
-function check(s,    t, off, rest, name, q) {
+function norm(s) {
     gsub(/[ \t\r\n]+/, " ", s)
     sub(/^ /, "", s)
     sub(/ $/, "", s)
+    return s
+}
+# Cut the line into clean text: strings become \003, comments become a blank
+function scan(s,    out, c, q, closed, e) {
+    out = ""
+    while (s != "") {
+        if (blk) {
+            e = index(s, "*/")
+            if (e == 0) return out " "
+            s = substr(s, e + 2)
+            blk = 0
+            out = out " "
+            continue
+        }
+        if (!match(s, /['"`\\#\/*-]/)) return out s
+        out = out substr(s, 1, RSTART - 1)
+        s = substr(s, RSTART)
+        c = substr(s, 1, 1)
+        if (c == "'" || c == "\"") {
+            q = c
+            s = substr(s, 2)
+            closed = 0
+            while (nextq(s, q)) {
+                if (substr(s, RSTART, 1) == "\\") {
+                    s = substr(s, RSTART + 2)
+                } else if (substr(s, RSTART + 1, 1) == q) {
+                    s = substr(s, RSTART + 2)
+                } else {
+                    s = substr(s, RSTART + 1)
+                    closed = 1
+                    break
+                }
+            }
+            if (!closed) fail("a string runs over several lines (use --trust-dump if the dump is known to be good)")
+            out = out "\003"
+        } else if (c == "`") {
+            out = out "`"
+            s = substr(s, 2)
+            closed = 0
+            while ((e = index(s, "`")) > 0) {
+                out = out substr(s, 1, e)
+                s = substr(s, e + 1)
+                if (substr(s, 1, 1) == "`") {
+                    out = out "`"
+                    s = substr(s, 2)
+                } else {
+                    closed = 1
+                    break
+                }
+            }
+            if (!closed) fail("an identifier runs over several lines (use --trust-dump if the dump is known to be good)")
+        } else if (c == "\\") {
+            fail("mysql client command in dump")
+        } else if (c == "#") {
+            return out " "
+        } else if (c == "-") {
+            if (substr(s, 1, 2) == "--" && (length(s) == 2 || substr(s, 3, 1) ~ /[ \t]/)) return out " "
+            out = out "-"
+            s = substr(s, 2)
+        } else if (c == "/") {
+            if (substr(s, 1, 2) == "/*") {
+                if (match(s, /^\/\*[mM]?![0-9]*/)) {
+                    vc++
+                    s = substr(s, RLENGTH + 1)
+                } else {
+                    blk = 1
+                    s = substr(s, 3)
+                }
+                out = out " "
+            } else {
+                out = out "/"
+                s = substr(s, 2)
+            }
+        } else {
+            if (vc > 0 && substr(s, 1, 2) == "*/") {
+                vc--
+                s = substr(s, 3)
+                out = out " "
+            } else {
+                out = out "*"
+                s = substr(s, 2)
+            }
+        }
+    }
+    return out
+}
+# Name after use / create|drop database: sets dbrest to what follows it
+function dbname(o,    q) {
+    if (substr(o, 1, 1) == "`") {
+        o = substr(o, 2)
+        q = index(o, "`")
+        if (q == 0) {
+            dbrest = ""
+            return o
+        }
+        dbrest = substr(o, q + 1)
+        return substr(o, 1, q - 1)
+    }
+    dbrest = o
+    sub(/^[^ (]*/, "", dbrest)
+    sub(/[ (].*$/, "", o)
+    return o
+}
+function check(raw, inbody,    s, t, off, rest, name) {
+    s = norm(raw)
     if (s == "") return
     t = tolower(s)
-    if (t ~ /^(system|source|shell|connect|tee|notee|pager|nopager|rehash|edit|ego|prompt|exit|quit) /) {
+    if (t ~ /^delimiter( |$)/) {
+        fail("DELIMITER in the middle of a line")
+    }
+    if (t ~ /^(system|source|shell|connect|tee|notee|pager|nopager|rehash|edit|ego|go|prompt|print|exit|quit|resetconnection|query_attributes)( |$)/) {
         fail("mysql client command in dump")
     }
-    if (t ~ /^(prepare|execute|deallocate) /) {
+    if (!inbody && t ~ /^(prepare|execute|deallocate)( |$)/) {
         fail("prepared statement in dump")
     }
-    if (t ~ /^(grant|revoke|shutdown)( |$)/ || t ~ /^set password/ || t ~ /^(create|alter|drop) (user|server|role|resource) / || t ~ /^rename user / || t ~ /^(install|uninstall|kill|reset|flush|purge|change) / || t ~ /^(start|stop) (slave|replica|group_replication)/) {
+    if (t ~ /^(grant|revoke|shutdown)( |$)/ || t ~ /^set (default )?role/ || t ~ /^set password/ || t ~ /^(create|alter|drop) (user|server|role|resource) / || t ~ /^rename user / || t ~ /^(install|uninstall|kill|reset|flush|purge|change|clone) / || t ~ /^alter instance/ || t ~ /^(start|stop) (slave|replica|group_replication)/) {
         fail("account, privilege or server statement in dump")
     }
     if (t ~ /^(create|alter) (definer ?= ?[^ ]+ )?event /) {
@@ -317,12 +425,15 @@ function check(s,    t, off, rest, name, q) {
     if (t ~ /^set / && t ~ /(^| |,)(@@)?(global|persist|persist_only)[ .]/ && t !~ /^set @@global\.gtid_purged ?=( ?\003)+$/) {
         fail("account, privilege or server statement in dump")
     }
-    if (t ~ /^load data/ || t ~ /into (outfile|dumpfile)/ || t ~ /load_file ?\(/ || t ~ /^create .* soname /) {
+    if (t ~ /^load (data|xml)/ || t ~ /into (outfile|dumpfile)/ || t ~ /load_file ?\(/ || t ~ /^create .*soname( |\003|$)/) {
         fail("file access in dump")
     }
     if (t ~ /^alter (database|schema) /) {
-        if (t !~ /^alter (database|schema) [^ ]+( (default )?(character set|charset|collate) ?=? ?[a-z0-9_]+)+$/) {
-            fail("ALTER DATABASE other than character set or collation")
+        rest = substr(s, 16)
+        if (t ~ /^alter schema /) rest = substr(s, 14)
+        name = dbname(rest)
+        if (name != target || tolower(dbrest) !~ /^( (default )?(character set|charset|collate) ?=? ?[a-z0-9_]+)+$/) {
+            fail("ALTER DATABASE of another database, or other than character set or collation")
         }
     }
     if (match(t, /^(use|create (database|schema)|drop (database|schema)) /)) {
@@ -331,57 +442,63 @@ function check(s,    t, off, rest, name, q) {
         if (match(rest, /^if (not )?exists /)) {
             off += RLENGTH
         }
-        name = substr(s, off + 1)
-        if (substr(name, 1, 1) == "`") {
-            name = substr(name, 2)
-            q = index(name, "`")
-            name = (q > 0) ? substr(name, 1, q - 1) : name
-        } else {
-            sub(/[ (].*$/, "", name)
-        }
+        name = dbname(substr(s, off + 1))
         if (name != target) {
             fail("statement targets another database")
         }
+        if (t ~ /^use / && dbrest ~ /[^ ]/) {
+            fail("USE followed by more text")
+        }
+    }
+}
+function process(unit,    parts, n, i, t) {
+    n = split(unit, parts, ";")
+    if (delim != ";") {
+        t = tolower(norm(parts[1]))
+        if (t ~ /^create (or replace )?(definer ?= ?[^ ]+ )?(procedure|function|trigger) /) {
+            check(parts[1], 0)
+            for (i = 2; i <= n; i++) check(parts[i], 1)
+            return
+        }
+    }
+    for (i = 1; i <= n; i++) check(parts[i], 0)
+}
+function feed(txt,    p) {
+    buf = buf txt
+    while ((p = index(buf, delim)) > 0) {
+        process(substr(buf, 1, p - 1))
+        buf = substr(buf, p + length(delim))
     }
 }
 BEGIN {
     delim = ";"
     buf = ""
+    blk = 0
+    vc = 0
+    failed = 0
 }
 {
     line = $0
     sub(/\r$/, "", line)
-    if (tolower(line) ~ /^[ \t]*delimiter[ \t]/) {
+    # First line of a dump from a current MariaDB: it switches the CLIENT into
+    # sandbox mode, which only restricts it further
+    if (line ~ /^\/\*M!999999\\- enable the sandbox mode \*\/[ \t]*$/) next
+    if (tolower(line) ~ /no_backslash_escapes/) {
+        fail("sql_mode NO_BACKSLASH_ESCAPES in dump (use --trust-dump if the dump is known to be good)")
+    }
+    if (!blk && vc == 0 && tolower(line) ~ /^[ \t]*delimiter[ \t]/) {
+        if (buf ~ /[^ \t]/) fail("DELIMITER in the middle of a statement")
         delim = line
         sub(/^[ \t]*[Dd][Ee][Ll][Ii][Mm][Ii][Tt][Ee][Rr][ \t]+/, "", delim)
         sub(/[ \t]+$/, "", delim)
+        if (delim == "") fail("DELIMITER without a value")
         next
     }
-    if (line ~ /^[ \t]*(--|#)/) next
-    gsub(/'([^'\\]|\\.|'')*'/, "\003", line)
-    gsub(/"([^"\\]|\\.|"")*"/, "\003", line)
-    sub(/(^|[ \t])--[ \t].*$/, " ", line)
-    gsub(/\/\*[mM]?![0-9]*/, "\001", line)
-    gsub(/\/\*([^*]|\*+[^*\/])*\*+\//, " ", line)
-    gsub(/\001/, " ", line)
-    gsub(/\*\//, " ", line)
-    if (line ~ /['"]/) {
-        fail("a string runs over several lines (use --trust-dump if the dump is known to be good)")
-    }
-    if (line ~ /\\/) {
-        fail("mysql client command in dump")
-    }
-    if (delim != ";") line = repl(line, delim)
-    n = split(line, part, ";")
-    for (i = 1; i < n; i++) {
-        buf = buf " " part[i]
-        check(buf)
-        buf = ""
-    }
-    buf = buf " " part[n]
+    feed(scan(line) " ")
 }
 END {
-    check(buf)
+    if (!failed) process(buf)
+    exit (failed ? 1 : 0)
 }
 AWK
     LC_ALL=C awk -v target="$db_name" "$prog"
@@ -403,7 +520,7 @@ check_dump_safe() {
 
     if ! finding=$(_dump_guard "$db_name" <"$copy"); then
         log_error "Refusing to restore $dump_file: ${finding:-the scan could not be completed}"
-        log_error "If this dump is known to be good, run it again with --trust-dump."
+        log_error "If this dump is known to be good, run it again with --trust-dump (or set ST_TRUST_DUMP=true)."
         return 1
     fi
 }
@@ -417,7 +534,7 @@ _restore_from_copy() {
     local copy="$3"
 
     if ! _dump_stream "$dump_file" >"$copy"; then
-        log_error "Could not read $dump_file"
+        log_error "Could not read or unpack $dump_file (unreadable file, or no space left in $(dirname "$copy"): set ST_RESTORE_TMPDIR)"
         return 1
     fi
 
@@ -429,6 +546,16 @@ _restore_from_copy() {
         log_error "Restore failed for $dump_file (exit code: $rc)"
         return 1
     fi
+}
+
+# The private copy must not be replaceable by other accounts: a directory only
+# root can change, or a sticky one owned by root (/var/tmp)
+_restore_tmp_dir_ok() {
+    local dir="$1"
+
+    [[ -d "$dir" ]] || return 1
+    is_root_controlled_dir "$dir" && return 0
+    [[ -k "$dir" && "$(stat -c '%u' "$dir" 2>/dev/null)" == "0" ]]
 }
 
 restore_dump() {
@@ -444,15 +571,27 @@ restore_dump() {
             ;;
     esac
 
-    local tmp_dir="${ST_RESTORE_TMPDIR:-${TMPDIR:-/tmp}}"
+    local tmp_dir="${ST_RESTORE_TMPDIR:-/var/tmp}"
+    if ! _restore_tmp_dir_ok "$tmp_dir"; then
+        log_error "Temporary directory is missing or can be changed by other accounts: $tmp_dir (set ST_RESTORE_TMPDIR to a directory only root can change)"
+        return 1
+    fi
+
     local copy
     if ! copy=$(umask 077 && mktemp "${tmp_dir%/}/st-restore.XXXXXX"); then
         log_error "Cannot create a temporary file in $tmp_dir (set ST_RESTORE_TMPDIR)"
         return 1
     fi
 
+    # The copy holds the whole database in plain text: remove it however the
+    # restore ends, also on Ctrl-C and on kill
     local rc=0
-    _restore_from_copy "$db_name" "$dump_file" "$copy" || rc=$?
+    (
+        trap 'rm -f -- "$copy"' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        _restore_from_copy "$db_name" "$dump_file" "$copy"
+    ) || rc=$?
     rm -f -- "$copy"
     return "$rc"
 }
@@ -484,31 +623,45 @@ export_to_file() {
         return 1
     fi
 
-    # Run in subshell to scope pipefail; the umask keeps the dump private from
-    # the moment it is created (no window between creation and chmod)
+    # The dump goes to a file of its own that nobody else can open (mktemp creates
+    # it exclusively, mode 600), and is only given its final name once it is
+    # complete. `ln` refuses to replace anything, so a file that appears under the
+    # final name in the meantime is never overwritten, and a failed dump leaves
+    # nothing under that name.
+    local part
+    if ! part=$(umask 077 && mktemp "${output_file}.XXXXXX"); then
+        log_error "Cannot create a file next to $output_file"
+        return 1
+    fi
+
+    # Run in subshell to scope pipefail
     local rc=0
     (
         set -o pipefail
         umask 077
-        set -o noclobber
         case "$output_file" in
             *.sql.gz)
                 "$(mysqldump_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --single-transaction --routines --triggers \
-                    "$db_name" 2>/dev/null | gzip >"$output_file"
+                    "$db_name" 2>/dev/null | gzip >"$part"
                 ;;
             *.sql)
                 "$(mysqldump_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --single-transaction --routines --triggers \
-                    "$db_name" >"$output_file" 2>/dev/null
+                    "$db_name" >"$part" 2>/dev/null
                 ;;
         esac
     ) || rc=$?
 
     if [[ $rc -ne 0 ]]; then
-        rm -f "$output_file"
+        rm -f -- "$part"
         return 1
     fi
 
-    chmod 600 "$output_file"
+    if ! ln -- "$part" "$output_file" 2>/dev/null; then
+        rm -f -- "$part"
+        log_error "Output file already exists: $output_file"
+        return 1
+    fi
+    rm -f -- "$part"
 }
 
 # Drop a database

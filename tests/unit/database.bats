@@ -413,6 +413,18 @@ setup_delete_db() {
     assert_success
 }
 
+@test "delete_database does not drop the database under --yes when the dump fails (issue #58)" {
+    setup_delete_db
+    mock_command "mysqldump" 'exit 1'
+    mock_command "mysql" 'echo "$*" >>"${TEST_TMPDIR}/mysql.log"; exit 0'
+    export ST_AUTO_CONFIRM=true
+
+    run delete_database "shopdb"
+    assert_failure
+    run grep -c "DROP DATABASE" "${TEST_TMPDIR}/mysql.log"
+    assert_output "0"
+}
+
 @test "delete_database_keep_user takes no backup when declined, dumps when confirmed (issue #36)" {
     setup_delete_db
     run delete_database_keep_user "shopdb" "" <<<"n"

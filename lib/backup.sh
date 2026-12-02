@@ -43,6 +43,22 @@ create_backup() {
 
 # --- High-level operations ---
 
+# Decide whether a destructive operation may go on after its backup failed.
+# Interactively the user is asked. Non-interactively (--yes) the answer is no
+# unless --allow-no-backup (ST_ALLOW_NO_BACKUP) was given as well.
+# Returns 0 to proceed, 1 to abort
+confirm_continue_without_backup() {
+    if [[ "${ST_AUTO_CONFIRM:-}" == "true" ]]; then
+        if [[ "${ST_ALLOW_NO_BACKUP:-}" == "true" ]]; then
+            log_warn "Continuing without a backup (--allow-no-backup)"
+            return 0
+        fi
+        log_error "Backup failed, not continuing without a backup (--allow-no-backup overrides this)"
+        return 1
+    fi
+    confirm "Continue without backup?"
+}
+
 # Auto-backup before destructive operations
 # Returns 0 to proceed, 1 to abort
 backup_before_delete() {
@@ -60,10 +76,7 @@ backup_before_delete() {
         return 0
     else
         log_warn "Backup failed."
-        if confirm "Continue without backup?"; then
-            return 0
-        fi
-        return 1
+        confirm_continue_without_backup
     fi
 }
 

@@ -443,7 +443,7 @@ backup_database_before_delete() {
     fi
 
     log_warn "Database dump failed."
-    confirm "Continue without backup?"
+    confirm_continue_without_backup
 }
 
 # Delete a database but keep the user account

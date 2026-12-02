@@ -69,6 +69,39 @@ teardown() {
     assert_output --partial "Backup created"
 }
 
+# Issue #58: with --yes (ST_AUTO_CONFIRM) the "Continue without backup?" prompt
+# answered itself, so a failed backup did not stop the deletion.
+@test "backup_before_delete aborts under --yes when the backup fails (issue #58)" {
+    echo "important data" > "${TEST_TMPDIR}/important.txt"
+    mock_command "tar" 'exit 1'
+    export ST_AUTO_CONFIRM=true
+
+    run backup_before_delete "${TEST_TMPDIR}/important.txt" "important"
+    assert_failure
+    assert_output --partial "--allow-no-backup"
+}
+
+@test "backup_before_delete continues under --yes only with --allow-no-backup (issue #58)" {
+    echo "important data" > "${TEST_TMPDIR}/important.txt"
+    mock_command "tar" 'exit 1'
+    export ST_AUTO_CONFIRM=true
+    export ST_ALLOW_NO_BACKUP=true
+
+    run backup_before_delete "${TEST_TMPDIR}/important.txt" "important"
+    assert_success
+    assert_output --partial "without a backup"
+}
+
+@test "backup_before_delete still asks interactively when the backup fails (issue #58)" {
+    echo "important data" > "${TEST_TMPDIR}/important.txt"
+    mock_command "tar" 'exit 1'
+
+    run backup_before_delete "${TEST_TMPDIR}/important.txt" "important" <<<"y"
+    assert_success
+    run backup_before_delete "${TEST_TMPDIR}/important.txt" "important" <<<"n"
+    assert_failure
+}
+
 @test "list_backups shows no backups message when empty" {
     rm -rf "${ST_BACKUP_DIR}"/*
 

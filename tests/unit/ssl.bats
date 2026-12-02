@@ -448,3 +448,30 @@ CERTBOT_EOF
     assert_failure
     [[ ! -e /tmp/pwned-64 ]]
 }
+
+# --- #65: DNS provider is validated on every path ---
+
+@test "setup_wildcard_ssl rejects an unknown provider even when a matching plugin is installed (#65)" {
+    mock_command "certbot" 'echo "$*" >>"${TEST_TMPDIR}/certbot.calls"; exit 0'
+    mock_command "dpkg" 'exit 0'
+    export ST_DNS_CREDENTIALS_FILE="${TEST_TMPDIR}/creds.ini"
+    echo "x" >"$ST_DNS_CREDENTIALS_FILE"
+    run setup_wildcard_ssl "example.com" "evil-provider"
+    assert_failure
+    assert_output --partial "Unsupported DNS provider"
+    [[ ! -e "${TEST_TMPDIR}/certbot.calls" ]]
+}
+
+@test "get_dns_credentials_path rejects a provider that could change the path (#65)" {
+    export ST_DNS_CREDENTIALS_FILE=""
+    run get_dns_credentials_path "../../etc/x"
+    assert_failure
+    assert_output --partial "Unsupported DNS provider"
+}
+
+@test "certbot_dns_plugin_installed rejects an unknown provider (#65)" {
+    mock_command "certbot" 'exit 0'
+    mock_command "dpkg" 'exit 0'
+    run certbot_dns_plugin_installed "--version"
+    assert_failure
+}

@@ -89,8 +89,9 @@ validate_input() {
             fi
             ;;
         cron_schedule)
-            # Basic 5-field cron schedule validation
-            if [[ ! "$input" =~ ^[0-9/*,-]+[[:space:]]+[0-9/*,-]+[[:space:]]+[0-9/*,-]+[[:space:]]+[0-9/*,-]+[[:space:]]+[0-9/*,-]+$ ]]; then
+            # Basic 5-field cron schedule validation. A newline would split the
+            # crontab line, so it is refused before the pattern is applied.
+            if [[ "$input" == *$'\n'* || "$input" == *$'\r'* ]] || [[ ! "$input" =~ ^[0-9/*,-]+[[:space:]]+[0-9/*,-]+[[:space:]]+[0-9/*,-]+[[:space:]]+[0-9/*,-]+[[:space:]]+[0-9/*,-]+$ ]]; then
                 log_error "Invalid cron schedule: $input (expected: '* * * * *' format)"
                 return 1
             fi
@@ -180,11 +181,22 @@ validate_input() {
 
 # --- String escaping ---
 
-# Escape string for MySQL queries (backslashes and single quotes)
+# Escape string for MySQL queries: single quotes are doubled (works in every
+# SQL mode), backslashes are doubled
 mysql_escape() {
     local str="$1"
     str="${str//\\/\\\\}"
-    str="${str//\'/\\\'}"
+    str="${str//\'/\'\'}"
+    echo "$str"
+}
+
+# Escape a database name for GRANT/REVOKE. There "_" and "%" are wildcards, so
+# `my_db` would also cover `myXdb`; "\_" and "\%" mean the literal characters.
+# Do not use this for CREATE, DROP or USE, where the name is taken literally.
+mysql_grant_db_escape() {
+    local str="$1"
+    str="${str//_/\\_}"
+    str="${str//%/\\%}"
     echo "$str"
 }
 

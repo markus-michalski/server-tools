@@ -825,3 +825,60 @@ SQL
     run cat "${TEST_TMPDIR}/mysql.calls"
     assert_output --partial "--local-infile=0"
 }
+
+# --- #65: grants on databases whose name contains _ or % ---
+
+@test "grant_privileges escapes the wildcard _ in the database name (#65)" {
+    local bs='\'
+    mock_mysql 'echo "$*" >>"${TEST_TMPDIR}/q.log"; exit 0'
+    load_mysql_credentials
+    run grant_privileges "my_db" "shopuser"
+    assert_success
+    run grep -F "ON \`my${bs}_db\`.*" "${TEST_TMPDIR}/q.log"
+    assert_success
+}
+
+@test "grant_readonly and grant_readwrite escape the wildcard _ too (#65)" {
+    local bs='\'
+    mock_mysql 'echo "$*" >>"${TEST_TMPDIR}/q.log"; exit 0'
+    load_mysql_credentials
+    run grant_readonly "my_db" "shopuser"
+    assert_success
+    run grant_readwrite "my_db" "shopuser"
+    assert_success
+    run grep -cF "my${bs}_db" "${TEST_TMPDIR}/q.log"
+    assert_output "2"
+}
+
+@test "grant_privileges leaves a name without wildcards alone (#65)" {
+    mock_mysql 'echo "$*" >>"${TEST_TMPDIR}/q.log"; exit 0'
+    load_mysql_credentials
+    run grant_privileges "shopdb" "shopuser"
+    assert_success
+    run grep -F 'ON `shopdb`.*' "${TEST_TMPDIR}/q.log"
+    assert_success
+}
+
+@test "revoke_privileges removes a grant made before the escaping existed (#65)" {
+    local bs='\'
+    # only the plain form `my_db` exists: the escaped REVOKE is refused
+    mock_mysql 'case "$*" in *"'"${bs}"'_"*) echo "ERROR 1141: no such grant"; exit 1 ;; esac; exit 0'
+    load_mysql_credentials
+    run revoke_privileges "my_db" "shopuser"
+    assert_success
+}
+
+@test "revoke_privileges removes a grant made with the escaped name (#65)" {
+    local bs='\'
+    # only the escaped form exists: the plain REVOKE is refused
+    mock_mysql 'case "$*" in *"ON "?"my_db"?*) echo "ERROR 1141: no such grant"; exit 1 ;; esac; exit 0'
+    load_mysql_credentials
+    run revoke_privileges "my_db" "shopuser"
+    assert_success
+}
+
+@test "revoke_privileges fails when neither form could be revoked (#65)" {
+    mock_mysql_failing_on "REVOKE ALL"
+    run revoke_privileges "my_db" "shopuser"
+    assert_failure
+}

@@ -144,11 +144,6 @@ teardown() {
 
 # --- MySQL escaping ---
 
-@test "mysql_escape escapes single quotes" {
-    run mysql_escape "it's a test"
-    assert_output "it\\'s a test"
-}
-
 @test "mysql_escape escapes backslashes" {
     run mysql_escape 'back\slash'
     assert_output 'back\\slash'
@@ -632,4 +627,31 @@ teardown() {
         run validate_input "$bad" "path"
         assert_failure
     done
+}
+
+# --- #65: SQL quoting ---
+
+@test "mysql_escape doubles single quotes instead of using a backslash (#65)" {
+    run mysql_escape "it's a test"
+    assert_output "it''s a test"
+}
+
+@test "mysql_grant_db_escape escapes the wildcards _ and % (#65)" {
+    local bs='\'
+    run mysql_grant_db_escape "my_db"
+    assert_output "my${bs}_db"
+    run mysql_grant_db_escape "a%b"
+    assert_output "a${bs}%b"
+    run mysql_grant_db_escape "plain"
+    assert_output "plain"
+}
+
+@test "validate_input cron_schedule rejects a newline (#65)" {
+    run validate_input $'0 3\n* * *' "cron_schedule"
+    assert_failure
+}
+
+@test "validate_input cron_schedule still accepts a normal schedule (#65)" {
+    run validate_input "*/5 0 1,15 * 1-5" "cron_schedule"
+    assert_success
 }

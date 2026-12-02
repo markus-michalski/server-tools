@@ -386,6 +386,7 @@ certbot_dns_plugin_installed() {
     if [[ -z "$provider" ]]; then
         return 1
     fi
+    validate_dns_provider "$provider" || return 1
 
     command_exists "certbot" && dpkg -l "python3-certbot-dns-${provider}" &>/dev/null
 }
@@ -422,6 +423,8 @@ get_dns_credentials_path() {
     if [[ -n "$ST_DNS_CREDENTIALS_FILE" ]]; then
         echo "$ST_DNS_CREDENTIALS_FILE"
     else
+        # The provider becomes part of a file name
+        validate_dns_provider "$provider" || return 1
         echo "/root/.certbot-dns-${provider}.ini"
     fi
 }
@@ -438,6 +441,9 @@ setup_wildcard_ssl() {
         echo "Supported providers: cloudflare, digitalocean, route53, google, linode, ovh"
         return 1
     fi
+    # The provider ends up in certbot options and file names: whitelist it here,
+    # not only when a missing plugin is installed
+    validate_dns_provider "$provider" || return 1
 
     # Ensure certbot is installed
     if ! certbot_installed; then

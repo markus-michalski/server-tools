@@ -125,7 +125,7 @@ grant_privileges() {
     local host="${3:-localhost}"
     local escaped_db escaped_user
 
-    escaped_db=$(mysql_escape "$db_name")
+    escaped_db=$(mysql_grant_db_escape "$db_name")
     escaped_user=$(mysql_escape "$username")
 
     mysql_cmd "GRANT ALL PRIVILEGES ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'" || return 1
@@ -137,12 +137,31 @@ revoke_privileges() {
     local db_name="$1"
     local username="$2"
     local host="${3:-localhost}"
-    local escaped_db escaped_user
+    local escaped_db escaped_pattern escaped_user
 
     escaped_db=$(mysql_escape "$db_name")
+    escaped_pattern=$(mysql_grant_db_escape "$db_name")
     escaped_user=$(mysql_escape "$username")
 
-    mysql_cmd "REVOKE ALL PRIVILEGES ON \`${escaped_db}\`.* FROM '${escaped_user}'@'${host}'" || return 1
+    # Grants are made on the escaped name (see grant_privileges), but grants
+    # made earlier used the plain name, which MySQL stores as a different
+    # entry. Revoke both; it is only an error if neither existed.
+    local revoked=1 output="" output_plain=""
+    if output=$(mysql_cmd "REVOKE ALL PRIVILEGES ON \`${escaped_pattern}\`.* FROM '${escaped_user}'@'${host}'"); then
+        revoked=0
+    fi
+    if [[ "$escaped_pattern" != "$escaped_db" ]]; then
+        if output_plain=$(mysql_cmd "REVOKE ALL PRIVILEGES ON \`${escaped_db}\`.* FROM '${escaped_user}'@'${host}'"); then
+            revoked=0
+        else
+            # keep the message of the escaped attempt unless that one worked
+            [[ $revoked -eq 0 ]] || output="$output_plain"
+        fi
+    fi
+    if [[ $revoked -ne 0 ]]; then
+        [[ -z "${output:-}" ]] || echo "$output"
+        return 1
+    fi
     mysql_cmd "FLUSH PRIVILEGES"
 }
 
@@ -153,7 +172,7 @@ grant_readonly() {
     local host="${3:-localhost}"
     local escaped_db escaped_user
 
-    escaped_db=$(mysql_escape "$db_name")
+    escaped_db=$(mysql_grant_db_escape "$db_name")
     escaped_user=$(mysql_escape "$username")
 
     mysql_cmd "GRANT SELECT ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'" || return 1
@@ -167,7 +186,7 @@ grant_readwrite() {
     local host="${3:-localhost}"
     local escaped_db escaped_user
 
-    escaped_db=$(mysql_escape "$db_name")
+    escaped_db=$(mysql_grant_db_escape "$db_name")
     escaped_user=$(mysql_escape "$username")
 
     mysql_cmd "GRANT SELECT, INSERT, UPDATE, DELETE ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'" || return 1
@@ -779,7 +798,7 @@ show_db_info() {
     # Grants
     echo ""
     echo "Users with access:"
-    mysql_cmd "SELECT DISTINCT CONCAT(grantee) FROM information_schema.schema_privileges WHERE table_schema = '$(mysql_escape "$db_name")'" 2>/dev/null | tail -n +2 | sed 's/^/  /'
+    mysql_cmd "SELECT DISTINCT CONCAT(grantee) FROM information_schema.schema_privileges WHERE table_schema IN ('$(mysql_escape "$db_name")', '$(mysql_escape "$(mysql_grant_db_escape "$db_name")")')" 2>/dev/null | tail -n +2 | sed 's/^/  /'
 
     # Credential file
     echo ""

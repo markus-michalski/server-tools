@@ -120,3 +120,19 @@ teardown() {
     run list_crons
     assert_output --partial "Cron Jobs"
 }
+
+# Issue #32: ((count++)) returns exit 1 on the first increment (count == 0),
+# so `server-tools cron list` aborted after the first file under `set -e`.
+# Point the cron directory at a temp dir with two files and run under strict
+# mode; a buggy increment truncates the listing to the first file.
+@test "list_crons lists all cron files under set -e (issue #32)" {
+    export ST_CRON_DIR="${TEST_TMPDIR}/cron.d"
+    mkdir -p "$ST_CRON_DIR"
+    printf '0 1 * * * root /bin/true\n' > "${ST_CRON_DIR}/job_one"
+    printf '0 2 * * * root /bin/true\n' > "${ST_CRON_DIR}/job_two"
+
+    run bash -c "set -euo pipefail; export ST_CRON_DIR='${ST_CRON_DIR}'; source '${PROJECT_ROOT}/lib/cron.sh'; list_crons"
+    assert_success
+    assert_output --partial "job_one"
+    assert_output --partial "job_two"
+}

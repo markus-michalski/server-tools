@@ -139,16 +139,17 @@ remove_cron() {
 list_crons() {
     print_header "Cron Jobs"
 
-    echo "System cron jobs (/etc/cron.d):"
+    local cron_dir="${ST_CRON_DIR:-/etc/cron.d}"
+    echo "System cron jobs (${cron_dir}):"
     local count=0
 
-    if [[ -d "/etc/cron.d" ]]; then
-        for file in /etc/cron.d/*; do
+    if [[ -d "$cron_dir" ]]; then
+        for file in "$cron_dir"/*; do
             if [[ -f "$file" ]]; then
                 echo "  $(basename "$file"):"
                 sed 's/^/    /' "$file"
                 echo ""
-                ((count++))
+                count=$((count + 1))
             fi
         done
     fi

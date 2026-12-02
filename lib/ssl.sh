@@ -350,7 +350,7 @@ recreate_all_ssl() {
         local email="${ST_CERTBOT_EMAIL:-webmaster@${domain}}"
         if certbot --apache -d "$domain" --non-interactive --agree-tos --email "$email" --quiet; then
             echo "  OK: $domain"
-            ((success++))
+            success=$((success + 1))
         else
             echo "  FAILED: $domain"
         fi

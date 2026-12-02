@@ -680,18 +680,18 @@ backup_all_databases() {
         # Validate db name from SHOW DATABASES output before using in file paths
         if ! validate_input "$db" "database"; then
             log_warn "Skipping invalid database name: $db"
-            ((failed++))
+            failed=$((failed + 1))
             continue
         fi
         log_info "Backing up '$db'..."
         local dump_file
         dump_file=$(dump_database "$db") || {
             log_error "Failed to backup '$db'"
-            ((failed++))
+            failed=$((failed + 1))
             continue
         }
         log_info "  -> $dump_file"
-        ((count++))
+        count=$((count + 1))
     done
 
     audit_log "INFO" "Bulk database backup: $count succeeded, $failed failed"

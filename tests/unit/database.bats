@@ -360,6 +360,29 @@ teardown() {
     assert_output --partial "No user databases"
 }
 
+# Issue #32: ((count++)) returns exit 1 on the first increment (count == 0),
+# so `server-tools db backup-all` aborted after the first database under
+# `set -e`. Reproduce with two user databases under strict mode.
+@test "backup_all_databases backs up every database under set -e (issue #32)" {
+    export ST_DB_BACKUP_DIR="${TEST_TMPDIR}/db-backups"
+    mock_command "mysql" '
+        for arg in "$@"; do
+            if [[ "$arg" == *"SHOW DATABASES"* ]]; then
+                echo "Database"
+                echo "shop_one"
+                echo "shop_two"
+                exit 0
+            fi
+        done
+        exit 0
+    '
+    mock_command "mysqldump" 'echo "CREATE TABLE t"'
+
+    run bash -c "set -euo pipefail; source '${PROJECT_ROOT}/lib/database.sh'; load_mysql_credentials; backup_all_databases"
+    assert_success
+    assert_output --partial "2 databases backed up"
+}
+
 # --- Restore operations ---
 
 @test "restore_database rejects invalid database name" {

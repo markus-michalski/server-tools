@@ -101,3 +101,30 @@ teardown() {
     assert_file_not_exists "$old_backup"
     assert_file_exists "$new_backup"
 }
+
+# Issue #32: ((count++)) returns exit 1 when count is 0, aborting the loop
+# under `set -e` after the first file. Run under the same strict mode as
+# bin/server-tools so a buggy increment truncates the cleanup.
+@test "cleanup_old_backups removes ALL old files under set -e (issue #32)" {
+    local old1="${ST_BACKUP_DIR}/old1_20240101.tar.gz"
+    local old2="${ST_BACKUP_DIR}/old2_20240101.tar.gz"
+    touch -d "60 days ago" "$old1"
+    touch -d "61 days ago" "$old2"
+
+    run bash -c "set -euo pipefail; source '${PROJECT_ROOT}/lib/backup.sh'; cleanup_old_backups"
+    assert_success
+
+    assert_file_not_exists "$old1"
+    assert_file_not_exists "$old2"
+}
+
+# Issue #32: list_backups advertised an automatic cleanup that never runs
+# (cleanup_old_backups is not called from any runtime path). The message is
+# removed so the output does not promise a retention behaviour that is absent.
+@test "list_backups does not advertise an inactive auto-cleanup (issue #32)" {
+    touch "${ST_BACKUP_DIR}/test_20250101_120000.tar.gz"
+
+    run list_backups
+    assert_success
+    refute_output --partial "Auto-cleanup"
+}

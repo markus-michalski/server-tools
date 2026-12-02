@@ -76,7 +76,7 @@ cleanup_old_backups() {
 
     while IFS= read -r -d '' backup_file; do
         rm -f "$backup_file"
-        ((count++))
+        count=$((count + 1))
     done < <(find "$ST_BACKUP_DIR" -name "*.tar.gz" -type f -mtime +"$ST_BACKUP_RETENTION_DAYS" -print0 2>/dev/null)
 
     if [[ $count -gt 0 ]]; then
@@ -102,5 +102,4 @@ list_backups() {
         echo "  $(basename "$f")  $(du -h "$f" | cut -f1)"
     done
     echo ""
-    echo "Auto-cleanup: after $ST_BACKUP_RETENTION_DAYS days"
 }

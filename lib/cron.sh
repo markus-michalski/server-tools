@@ -105,7 +105,10 @@ add_cron() {
 
     local content
     content=$(generate_cron_content "$schedule" "$command")
-    safe_write_file "$cron_file" "$content" 644
+    if ! safe_write_file "$cron_file" "$content" 644; then
+        log_error "Failed to write cron job: $cron_file"
+        return 1
+    fi
 
     audit_log "INFO" "Created cron job: $safe_name ($schedule)"
     log_info "Cron job created: $cron_file"

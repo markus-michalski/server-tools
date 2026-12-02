@@ -237,10 +237,10 @@ setup_ssl_renewal() {
 
     # Install renewal script
     if [[ -f "$renewal_src" ]]; then
-        install -m 755 "$renewal_src" "$renewal_dest"
+        install -m 755 "$renewal_src" "$renewal_dest" || return 1
     else
         # Generate inline if source not available
-        cat >"$renewal_dest" <<'RENEWEOF'
+        cat >"$renewal_dest" <<'RENEWEOF' || return 1
 #!/bin/bash
 set -euo pipefail
 
@@ -263,19 +263,19 @@ fi
 systemctl reload apache2 >> "$LOG" 2>&1 || echo "[$DATE] Apache reload failed" >> "$LOG"
 echo "[$DATE] SSL renewal process finished" >> "$LOG"
 RENEWEOF
-        chmod 755 "$renewal_dest"
+        chmod 755 "$renewal_dest" || return 1
     fi
 
     # Create cron job
-    cat >"$cron_file" <<EOF
+    cat >"$cron_file" <<EOF || return 1
 # SSL Certificate Renewal - daily at 3:30 AM
 30 3 * * * root $renewal_dest
 EOF
-    chmod 644 "$cron_file"
+    chmod 644 "$cron_file" || return 1
 
     # Create log file
-    touch /var/log/ssl-renewal.log
-    chmod 644 /var/log/ssl-renewal.log
+    touch /var/log/ssl-renewal.log || return 1
+    chmod 644 /var/log/ssl-renewal.log || return 1
 
     audit_log "INFO" "SSL renewal configured"
     log_info "SSL renewal configured"

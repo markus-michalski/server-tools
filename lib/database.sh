@@ -335,7 +335,10 @@ Password: ${password}
 #   mysql://${username}:${password}@localhost:3306/${db_name}?charset=utf8mb4
 "
 
-    safe_write_file "$credentials_file" "$content" "$ST_CREDENTIAL_FILE_PERMISSIONS"
+    if ! safe_write_file "$credentials_file" "$content" "$ST_CREDENTIAL_FILE_PERMISSIONS"; then
+        log_error "Failed to save credentials: $credentials_file"
+        return 1
+    fi
     log_info "Credentials saved: $credentials_file"
 }
 

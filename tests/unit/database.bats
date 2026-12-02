@@ -383,6 +383,15 @@ teardown() {
     assert_output --partial "2 databases backed up"
 }
 
+# --- Write failures are not reported as success (issue #59) ---
+
+@test "save_credentials fails and reports no success when the file cannot be written (issue #59)" {
+    safe_write_file() { return 1; }
+    run save_credentials "shopdb" "shopuser" "secret-password-123"
+    assert_failure
+    refute_output --partial "Credentials saved"
+}
+
 # --- SQL failures propagate (issue #57) ---
 
 # mysql mock: logs every statement, answers user lookups, fails on the statement

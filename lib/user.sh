@@ -384,7 +384,10 @@ delete_domain_user() {
     done
 
     # 4. Delete user (--remove not used, we handle cleanup ourselves)
-    userdel "$username" 2>/dev/null || log_warn "userdel failed for $username"
+    if ! userdel "$username" 2>/dev/null; then
+        log_error "userdel failed for '$username'. The user still exists; ACLs and the .ssh directory were already removed."
+        return 1
+    fi
 
     audit_log "INFO" "Deleted domain user: $username (domain: $domain)"
     log_info "User '$username' deleted. Domain '$domain' restored to www-data ownership."

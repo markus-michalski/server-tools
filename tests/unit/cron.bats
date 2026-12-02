@@ -166,6 +166,18 @@ setup_cron_dir() {
     assert_success
 }
 
+# --- Write failures are not reported as success (issue #59) ---
+
+@test "add_cron fails and reports no success when the file cannot be written (issue #59)" {
+    export ST_CRON_DIR="${TEST_TMPDIR}/cron.d"
+    mkdir -p "$ST_CRON_DIR"
+    safe_write_file() { return 1; }
+    run add_cron "0 4 * * *" "/bin/true" "nightly"
+    assert_failure
+    refute_output --partial "Cron job created"
+    assert_file_not_exists "${ST_CRON_DIR}/nightly"
+}
+
 # --- list_crons ---
 
 @test "list_crons shows header" {

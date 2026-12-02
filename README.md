@@ -27,14 +27,14 @@ A modular Bash toolkit for managing MySQL databases, Apache virtual hosts, Let's
 ### Quick Install
 
 ```bash
-git clone https://github.com/markus-michalski/server-tools-v2.git
-cd server-tools-v2
+git clone https://github.com/markus-michalski/server-tools.git
+cd server-tools
 git checkout "$(git tag -l 'v*' | sort -V | tail -1)"
 sudo ./bin/server-tools install
 ```
 
 > **Note:** Always check out the latest release tag. The `main` branch may contain untested changes.
-> Available releases: [release tags](https://github.com/markus-michalski/server-tools-v2/tags),
+> Available releases: [release tags](https://github.com/markus-michalski/server-tools/tags),
 > changes: [CHANGELOG.md](CHANGELOG.md)
 
 This installs:
@@ -46,7 +46,7 @@ This installs:
 ### Updating
 
 ```bash
-cd server-tools-v2
+cd server-tools
 git pull --tags
 git checkout "$(git tag -l 'v*' | sort -V | tail -1)"
 sudo ./bin/server-tools install
@@ -74,8 +74,8 @@ the audit log are left in place -- remove them manually if no longer needed.
 ### Manual Usage (without install)
 
 ```bash
-git clone https://github.com/markus-michalski/server-tools-v2.git
-cd server-tools-v2
+git clone https://github.com/markus-michalski/server-tools.git
+cd server-tools
 git checkout "$(git tag -l 'v*' | sort -V | tail -1)"
 sudo ./bin/server-tools
 ```
@@ -268,7 +268,7 @@ make check
 ### Project Structure
 
 ```
-server-tools-v2/
+server-tools/
 ├── bin/server-tools              # Entry point
 ├── lib/*.sh                      # Libraries
 ├── tests/unit/*.bats             # BATS unit tests

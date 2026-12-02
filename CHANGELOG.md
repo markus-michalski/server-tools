@@ -162,17 +162,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Interactive menu system
 - Single-file architecture
 
-[Unreleased]: https://github.com/markus-michalski/server-tools-v2/compare/v3.0.1...HEAD
-[2.0.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.0.0
-[2.1.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.1.0
-[2.1.1]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.1.1
-[2.1.2]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.1.2
-[2.2.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.2.0
-[2.3.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.3.0
-[2.3.1]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.3.1
-[2.4.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.4.0
-[2.4.1]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.4.1
-[2.5.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.5.0
-[2.5.1]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.5.1
-[3.0.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v3.0.0
-[3.0.1]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v3.0.1
+[Unreleased]: https://github.com/markus-michalski/server-tools/compare/v3.0.1...HEAD
+[2.0.0]: https://github.com/markus-michalski/server-tools/releases/tag/v2.0.0
+[2.1.0]: https://github.com/markus-michalski/server-tools/releases/tag/v2.1.0
+[2.1.1]: https://github.com/markus-michalski/server-tools/releases/tag/v2.1.1
+[2.1.2]: https://github.com/markus-michalski/server-tools/releases/tag/v2.1.2
+[2.2.0]: https://github.com/markus-michalski/server-tools/releases/tag/v2.2.0
+[2.3.0]: https://github.com/markus-michalski/server-tools/releases/tag/v2.3.0
+[2.3.1]: https://github.com/markus-michalski/server-tools/releases/tag/v2.3.1
+[2.4.0]: https://github.com/markus-michalski/server-tools/releases/tag/v2.4.0
+[2.4.1]: https://github.com/markus-michalski/server-tools/releases/tag/v2.4.1
+[2.5.0]: https://github.com/markus-michalski/server-tools/releases/tag/v2.5.0
+[2.5.1]: https://github.com/markus-michalski/server-tools/releases/tag/v2.5.1
+[3.0.0]: https://github.com/markus-michalski/server-tools/releases/tag/v3.0.0
+[3.0.1]: https://github.com/markus-michalski/server-tools/releases/tag/v3.0.1

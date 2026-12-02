@@ -213,6 +213,100 @@ dump_database() {
 }
 
 # Restore a dump file into a database
+# Print the plain SQL of a dump file, whatever its compression
+_dump_stream() {
+    case "$1" in
+        *.sql.gz) gunzip -c "$1" ;;
+        *.sql.zip) unzip -p "$1" ;;
+        *) cat -- "$1" ;;
+    esac
+}
+
+# Read a SQL dump on stdin and stop at the first line that a restore of ONE
+# database has no business running: mysql client commands (\! and system run
+# shell commands, source and \. read files), account, privilege and server
+# statements, file access, and statements aimed at another database. Prints
+# "line <n>: <reason>" and returns 1 on a finding.
+#
+# This is a guard for the usual dangerous constructs, not a sandbox: the
+# restore still runs with the administrative MySQL account, and a statement
+# that names another database in a qualified table name is not caught.
+_dump_guard() {
+    local db_name="$1"
+    LC_ALL=C awk -v target="$db_name" '
+        function fail(why) {
+            printf "line %d: %s\n", NR, why
+            exit 1
+        }
+        function strip(s) {
+            gsub(/\/\*[mM]?![0-9]*/, "", s)
+            gsub(/\*\//, "", s)
+            sub(/^[ \t]+/, "", s)
+            return s
+        }
+        {
+            plain = $0
+            gsub(/\\\\/, "", plain)
+            if (plain ~ /^[ \t]*\\/ || plain ~ /\\[!.]/) {
+                fail("mysql client command in dump")
+            }
+            if (tolower($0) ~ /^[ \t]*(insert|replace)[ \t]/ || $0 ~ /^[ \t]*\(/) {
+                next
+            }
+            n = split(tolower($0), frag, ";")
+            split($0, orig, ";")
+            for (i = 1; i <= n; i++) {
+                f = strip(frag[i])
+                o = strip(orig[i])
+                if (f ~ /^(system|source|shell)[ \t]/) {
+                    fail("mysql client command in dump")
+                }
+                if (f ~ /^(grant|revoke|shutdown)([ \t]|$)/ || f ~ /^set[ \t]+password/ || f ~ /^set[ \t]+(global|persist|persist_only)[ \t]/ || f ~ /^(create|alter|drop)[ \t]+(user|server|role|resource)/ || f ~ /^rename[ \t]+user/ || f ~ /^(install|uninstall|kill|reset|flush|purge|change)[ \t]/ || f ~ /^(start|stop)[ \t]+(slave|replica|group_replication)/) {
+                    fail("account, privilege or server statement in dump")
+                }
+                if (f ~ /^set[ \t]+@@(global|persist|persist_only)\./ && f !~ /^set[ \t]+@@global\.gtid_purged/) {
+                    fail("account, privilege or server statement in dump")
+                }
+                if (f ~ /^load[ \t]+data/ || f ~ /into[ \t]+(outfile|dumpfile)/ || f ~ /load_file[ \t]*\(/ || (f ~ /^create[ \t]/ && f ~ /[ \t]soname[ \t]/)) {
+                    fail("file access in dump")
+                }
+                if (match(f, /^(use|(create|drop|alter)[ \t]+(database|schema))[ \t]+/)) {
+                    f = substr(f, RLENGTH + 1)
+                    o = substr(o, RLENGTH + 1)
+                    if (match(f, /^if[ \t]+(not[ \t]+)?exists[ \t]+/)) {
+                        o = substr(o, RLENGTH + 1)
+                    }
+                    if (substr(o, 1, 1) == "`") {
+                        o = substr(o, 2)
+                        o = substr(o, 1, index(o, "`") - 1)
+                    } else {
+                        sub(/[ \t].*$/, "", o)
+                    }
+                    if (o != target) {
+                        fail("statement targets another database")
+                    }
+                }
+            }
+        }
+    '
+}
+
+# Refuse to restore a dump that fails _dump_guard (see there). The whole dump
+# is read before anything is sent to mysql, so nothing is half-applied.
+check_dump_safe() {
+    local db_name="$1"
+    local dump_file="$2"
+    local finding
+
+    if ! finding=$(
+        set -o pipefail
+        _dump_stream "$dump_file" | _dump_guard "$db_name"
+    ); then
+        log_error "Refusing to restore $dump_file: ${finding:-the dump could not be read}"
+        return 1
+    fi
+}
+
 restore_dump() {
     local db_name="$1"
     local dump_file="$2"
@@ -226,19 +320,22 @@ restore_dump() {
             ;;
     esac
 
-    # Run in subshell to scope pipefail; use raw db_name as CLI arg (not SQL-escaped)
+    check_dump_safe "$db_name" "$dump_file" || return 1
+
+    # Run in subshell to scope pipefail; use raw db_name as CLI arg (not SQL-escaped).
+    # --local-infile=0: a dump must not be able to read files of the machine.
     local rc=0
     (
         set -o pipefail
         case "$dump_file" in
             *.sql.gz)
-                gunzip -c "$dump_file" | "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" "$db_name" 2>&1
+                gunzip -c "$dump_file" | "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --local-infile=0 "$db_name" 2>&1
                 ;;
             *.sql.zip)
-                unzip -p "$dump_file" | "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" "$db_name" 2>&1
+                unzip -p "$dump_file" | "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --local-infile=0 "$db_name" 2>&1
                 ;;
             *.sql)
-                "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" "$db_name" <"$dump_file" 2>&1
+                "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --local-infile=0 "$db_name" <"$dump_file" 2>&1
                 ;;
         esac
     ) || rc=$?

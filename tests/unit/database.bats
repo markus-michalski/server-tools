@@ -739,3 +739,89 @@ setup_delete_db() {
     run cat "${TEST_TMPDIR}/umask.out"
     assert_output "0077"
 }
+
+# --- #60: restore/import guard ---
+
+_restore_mock() {
+    mock_command "mysql" 'echo "$*" >>"${TEST_TMPDIR}/mysql.calls"; cat >/dev/null; exit 0'
+    load_mysql_credentials
+}
+
+@test "restore_dump passes an ordinary mysqldump through (#60)" {
+    _restore_mock
+    cat >"${TEST_TMPDIR}/ok.sql" <<'SQL'
+/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
+SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ '';
+DROP TABLE IF EXISTS `t`;
+CREATE TABLE `t` (`a` text) ENGINE=InnoDB;
+INSERT INTO `t` VALUES ('GRANT ALL ON *.* TO x; \\! id'),('into outfile');
+/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER trg BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1 */;
+SQL
+    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
+    assert_success
+    [[ -s "${TEST_TMPDIR}/mysql.calls" ]]
+}
+
+@test "restore_dump rejects mysql client shell and source commands (#60)" {
+    _restore_mock
+    local content
+    for content in $'SELECT 1; \! id' $'\! id' $'system id' $'source /etc/passwd' $'\. /etc/passwd' $'SELECT 1;\n  SYSTEM touch /tmp/x'; do
+        printf '%s\n' "$content" >"${TEST_TMPDIR}/bad.sql"
+        run restore_dump "mydb" "${TEST_TMPDIR}/bad.sql"
+        assert_failure
+    done
+    [[ ! -e "${TEST_TMPDIR}/mysql.calls" ]]
+}
+
+@test "restore_dump rejects statements that change accounts or server settings (#60)" {
+    _restore_mock
+    local content
+    for content in "GRANT ALL PRIVILEGES ON *.* TO 'x'@'%';" "create user x identified by 'y';" "ALTER USER root@localhost IDENTIFIED BY 'y';" "SET PASSWORD FOR root@localhost = 'y';" "SET GLOBAL general_log_file='/etc/cron.d/x';" "SET @@GLOBAL.general_log_file='/x';" "/*!50000 GRANT ALL ON *.* TO x */;" "SELECT 1 INTO OUTFILE '/etc/cron.d/x';" "LOAD DATA LOCAL INFILE '/etc/shadow' INTO TABLE t;" "SELECT 1; GRANT ALL ON *.* TO x;"; do
+        printf '%s\n' "$content" >"${TEST_TMPDIR}/bad.sql"
+        run restore_dump "mydb" "${TEST_TMPDIR}/bad.sql"
+        assert_failure
+    done
+    [[ ! -e "${TEST_TMPDIR}/mysql.calls" ]]
+}
+
+@test "restore_dump rejects switching to or dropping another database (#60)" {
+    _restore_mock
+    local content
+    for content in 'USE `otherdb`;' 'USE otherdb;' 'DROP DATABASE `otherdb`;' 'CREATE DATABASE IF NOT EXISTS otherdb;' 'DROP SCHEMA otherdb;' 'USE `MYDB`;'; do
+        printf '%s\n' "$content" >"${TEST_TMPDIR}/bad.sql"
+        run restore_dump "mydb" "${TEST_TMPDIR}/bad.sql"
+        assert_failure
+    done
+}
+
+@test "restore_dump allows statements for the target database itself (#60)" {
+    _restore_mock
+    printf '%s\n' 'CREATE DATABASE /*!32312 IF NOT EXISTS*/ `mydb`;' 'USE `mydb`;' 'CREATE TABLE t (a int);' >"${TEST_TMPDIR}/ok.sql"
+    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
+    assert_success
+}
+
+@test "restore_dump scans gzip dumps too (#60)" {
+    _restore_mock
+    printf '%s\n' "GRANT ALL ON *.* TO x;" | gzip >"${TEST_TMPDIR}/bad.sql.gz"
+    run restore_dump "mydb" "${TEST_TMPDIR}/bad.sql.gz"
+    assert_failure
+    [[ ! -e "${TEST_TMPDIR}/mysql.calls" ]]
+}
+
+@test "restore_dump tells the user why a dump was rejected (#60)" {
+    _restore_mock
+    printf '%s\n' 'CREATE TABLE t (a int);' "GRANT ALL ON *.* TO x;" >"${TEST_TMPDIR}/bad.sql"
+    run restore_dump "mydb" "${TEST_TMPDIR}/bad.sql"
+    assert_failure
+    assert_output --partial "line 2"
+}
+
+@test "restore_dump disables LOCAL INFILE in the mysql client (#60)" {
+    _restore_mock
+    echo "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/ok.sql"
+    run restore_dump "mydb" "${TEST_TMPDIR}/ok.sql"
+    assert_success
+    run cat "${TEST_TMPDIR}/mysql.calls"
+    assert_output --partial "--local-infile=0"
+}

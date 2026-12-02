@@ -1263,6 +1263,45 @@ count_logrotate_backups() {
 # the guard validates the real resolved path, and the removed path is a direct
 # child of the web root.
 
+# Stand in for the webserver backend so delete_vhost runs against temp paths
+stub_delete_vhost() {
+    setup_web_root
+    VHOST_CONF="${TEST_TMPDIR}/site.conf"
+    echo "conf" >"$VHOST_CONF"
+    mkdir -p "${_WEB_ROOT}/site.example.com/html"
+    echo "page" >"${_WEB_ROOT}/site.example.com/html/index.php"
+    _ws_dispatch() {
+        case "$1" in
+            vhost_exists) return 0 ;;
+            get_vhost_docroot) echo "${_WEB_ROOT}/site.example.com/html" ;;
+            vhost_config_path) echo "$VHOST_CONF" ;;
+            *) return 0 ;;
+        esac
+    }
+    apache_disable_site() { :; }
+}
+
+@test "delete_vhost takes no backup when the deletion is declined (issue #36)" {
+    stub_delete_vhost
+    run delete_vhost "site.example.com" "true" <<<"n"
+    assert_failure
+    assert_equal "$(find "$ST_BACKUP_DIR" -type f | wc -l)" "0"
+    assert_dir_exists "${_WEB_ROOT}/site.example.com"
+}
+
+@test "delete_vhost archives the site files it removes (issue #36)" {
+    stub_delete_vhost
+    export ST_AUTO_CONFIRM=true
+    run delete_vhost "site.example.com" "true"
+    assert_success
+    assert_dir_not_exists "${_WEB_ROOT}/site.example.com"
+    run bash -c "ls '${ST_BACKUP_DIR}'/vhost_site.example.com_*.tar.gz"
+    assert_success
+    run bash -c "tar -tzf \"\$(ls '${ST_BACKUP_DIR}'/site_site.example.com_*.tar.gz)\""
+    assert_success
+    assert_output --partial "index.php"
+}
+
 @test "remove_vhost_site_dir keeps site files without the explicit opt-in (issue #34)" {
     setup_web_root
     mkdir -p "${_WEB_ROOT}/site.example.com/html"

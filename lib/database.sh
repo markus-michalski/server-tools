@@ -425,6 +425,27 @@ create_db_for_user() {
     log_info "Database '$db_name' granted to user '$username'"
 }
 
+# Back up what deleting a database destroys: its content (a dump) and its
+# credential file. Called after the deletion was confirmed. Returns 0 to
+# proceed, 1 to abort.
+backup_database_before_delete() {
+    local db_name="$1"
+
+    [[ "$ST_AUTO_BACKUP" != "true" ]] && return 0
+
+    backup_before_delete "${ST_CREDENTIAL_DIR}/${db_name}.txt" "db_${db_name}" || return 1
+
+    log_info "Dumping database '$db_name' before deletion..."
+    local dump_file
+    if dump_file=$(dump_database "$db_name"); then
+        log_info "Database dump saved: $dump_file"
+        return 0
+    fi
+
+    log_warn "Database dump failed."
+    confirm "Continue without backup?"
+}
+
 # Delete a database but keep the user account
 delete_database_keep_user() {
     local db_name="$1"
@@ -444,13 +465,12 @@ delete_database_keep_user() {
         echo "User '$username' will NOT be deleted (only privileges revoked)"
     fi
 
-    # Backup credentials before deletion
-    backup_before_delete "${ST_CREDENTIAL_DIR}/${db_name}.txt" "db_${db_name}" || return 1
-
     confirm "Delete database '$db_name'?" || {
         echo "Aborted."
         return 1
     }
+
+    backup_database_before_delete "$db_name" || return 1
 
     log_info "Deleting database '$db_name'..."
 
@@ -560,13 +580,12 @@ delete_database() {
     echo "WARNING: This will permanently delete database '$db_name'"
     [[ -n "$username" ]] && [[ "$drop_user" == "true" ]] && echo "WARNING: User '$username' will also be dropped"
 
-    # Backup credentials before deletion
-    backup_before_delete "${ST_CREDENTIAL_DIR}/${db_name}.txt" "db_${db_name}" || return 1
-
     confirm "Delete database '$db_name'?" || {
         echo "Aborted."
         return 1
     }
+
+    backup_database_before_delete "$db_name" || return 1
 
     log_info "Deleting database '$db_name'..."
     drop_db_only "$db_name" || return 1

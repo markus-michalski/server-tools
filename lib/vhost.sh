@@ -688,13 +688,17 @@ delete_vhost() {
         echo "  Site files:   ${_WEB_ROOT}/${domain} (kept; pass --remove-files to delete)"
     fi
 
-    # Backup config before deletion
-    backup_before_delete "$(_ws_dispatch vhost_config_path "$domain")" "vhost_${domain}" || return 1
-
     confirm "Delete virtual host '$domain'?" || {
         echo "Aborted."
         return 1
     }
+
+    # Back up what is about to be destroyed: the vhost config and, when the
+    # site files are removed too, the site directory
+    backup_before_delete "$(_ws_dispatch vhost_config_path "$domain")" "vhost_${domain}" || return 1
+    if [[ "$remove_files" == "true" ]]; then
+        backup_before_delete "${_WEB_ROOT}/${domain}" "site_${domain}" || return 1
+    fi
 
     # Disable site
     _ws_dispatch disable_site "$domain"

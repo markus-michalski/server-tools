@@ -383,6 +383,50 @@ teardown() {
     assert_output --partial "2 databases backed up"
 }
 
+# --- Backup before delete (issue #36) ---
+
+setup_delete_db() {
+    export ST_DB_BACKUP_DIR="${TEST_TMPDIR}/db-backups"
+    mock_command "mysql" 'exit 0'
+    mock_command "mysqldump" 'echo "CREATE TABLE t"'
+    echo "credentials" > "${ST_CREDENTIAL_DIR}/shopdb.txt"
+    load_mysql_credentials
+}
+
+@test "delete_database takes no backup when the deletion is declined (issue #36)" {
+    setup_delete_db
+    run delete_database "shopdb" <<<"n"
+    assert_failure
+    assert_equal "$(find "$ST_BACKUP_DIR" -type f | wc -l)" "0"
+    assert_dir_not_exists "$ST_DB_BACKUP_DIR"
+}
+
+@test "delete_database dumps the database content before dropping it (issue #36)" {
+    setup_delete_db
+    export ST_AUTO_CONFIRM=true
+    run delete_database "shopdb"
+    assert_success
+    run bash -c "gzip -dc '${ST_DB_BACKUP_DIR}'/db_shopdb_*.sql.gz"
+    assert_success
+    assert_output --partial "CREATE TABLE t"
+    run bash -c "ls '${ST_BACKUP_DIR}'/db_shopdb_*.tar.gz"
+    assert_success
+}
+
+@test "delete_database_keep_user takes no backup when declined, dumps when confirmed (issue #36)" {
+    setup_delete_db
+    run delete_database_keep_user "shopdb" "" <<<"n"
+    assert_failure
+    assert_equal "$(find "$ST_BACKUP_DIR" -type f | wc -l)" "0"
+    assert_dir_not_exists "$ST_DB_BACKUP_DIR"
+
+    export ST_AUTO_CONFIRM=true
+    run delete_database_keep_user "shopdb" ""
+    assert_success
+    run bash -c "ls '${ST_DB_BACKUP_DIR}'/db_shopdb_*.sql.gz"
+    assert_success
+}
+
 # --- Restore operations ---
 
 @test "restore_database rejects invalid database name" {

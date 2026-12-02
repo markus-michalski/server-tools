@@ -1333,7 +1333,7 @@ stub_delete_vhost() {
     run delete_vhost "site.example.com" "true"
     assert_failure
     assert_output --partial "Failed to delete site directory"
-    assert_output --partial "NOT removed"
+    assert_output --partial "not (completely) removed"
     refute_output --partial "Site directory deleted"
     run cat "${TEST_TMPDIR}/reload.log"
     assert_output "reload"
@@ -1375,6 +1375,16 @@ stub_delete_vhost() {
     assert_output --partial "symlink"
     # The symlink target must be untouched
     assert_file_exists "${outside}/keep.txt"
+}
+
+@test "remove_vhost_site_dir fails for a regular file at the site path (issue #34)" {
+    setup_web_root
+    echo "not a directory" > "${_WEB_ROOT}/file.example.com"
+
+    run remove_vhost_site_dir "file.example.com" "true" ""
+    assert_failure
+    assert_output --partial "not a directory"
+    assert_file_exists "${_WEB_ROOT}/file.example.com"
 }
 
 @test "remove_vhost_site_dir warns when the DocumentRoot lives outside the site dir (issue #34)" {

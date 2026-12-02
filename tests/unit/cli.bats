@@ -623,8 +623,21 @@ teardown() {
     assert_output --partial "--name <job-name>"
 }
 
-@test "the global --allow-no-backup flag exports ST_ALLOW_NO_BACKUP (issue #58)" {
-    run grep -A3 -e '--allow-no-backup)' "${PROJECT_ROOT}/bin/server-tools"
+# bin/server-tools needs root, so its global flag loop is cut out of the script
+# and run on its own
+@test "the global --allow-no-backup flag sets ST_ALLOW_NO_BACKUP (issue #58)" {
+    local parse
+    parse=$(sed -n '/^args=()/,/^set -- /p' "${PROJECT_ROOT}/bin/server-tools")
+    [[ -n "$parse" ]]
+    run bash -c 'code=$1; unset ST_ALLOW_NO_BACKUP ST_AUTO_CONFIRM; set -- --allow-no-backup --yes cron list; eval "$code"; echo "$ST_ALLOW_NO_BACKUP $ST_AUTO_CONFIRM $*"' _ "$parse"
     assert_success
-    assert_output --partial 'export ST_ALLOW_NO_BACKUP="true"'
+    assert_output "true true cron list"
+}
+
+@test "ST_ALLOW_NO_BACKUP stays unset without the --allow-no-backup flag (issue #58)" {
+    local parse
+    parse=$(sed -n '/^args=()/,/^set -- /p' "${PROJECT_ROOT}/bin/server-tools")
+    run bash -c 'code=$1; unset ST_ALLOW_NO_BACKUP; set -- --yes cron list; eval "$code"; echo "[${ST_ALLOW_NO_BACKUP:-unset}] $*"' _ "$parse"
+    assert_success
+    assert_output "[unset] cron list"
 }

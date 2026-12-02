@@ -649,7 +649,7 @@ remove_vhost_site_dir() {
     fi
 
     if ! rm -rf -- "$resolved"; then
-        log_error "Failed to delete site directory: ${resolved}"
+        log_error "Failed to delete site directory completely: ${resolved} (it may be partly deleted; the archive is in ${ST_BACKUP_DIR} if auto-backup is on)"
         return 1
     fi
     log_info "Site directory deleted: ${resolved}"
@@ -733,7 +733,7 @@ delete_vhost() {
 
     audit_log "INFO" "Deleted virtual host: $domain"
     if [[ $site_rc -ne 0 ]]; then
-        log_error "Virtual host '$domain' was removed, but its site files were NOT removed"
+        log_error "Virtual host '$domain' was removed, but its site files were not (completely) removed"
         return 1
     fi
     log_info "Virtual host '$domain' deleted"

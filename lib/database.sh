@@ -389,7 +389,7 @@ create_database() {
     }
     grant_privileges "$db_name" "$username" || return 1
     if ! save_credentials "$db_name" "$username" "$password"; then
-        log_error "Database '$db_name' and user '$username' were created, but the credentials could not be saved"
+        log_error "Database '$db_name' and user '$username' were created, but the credentials could not be saved and the password was not stored. Reset it with: ALTER USER '$username'@'localhost' IDENTIFIED BY '<new password>'"
         [[ -t 1 ]] && echo "  Password:    $password"
         return 1
     fi

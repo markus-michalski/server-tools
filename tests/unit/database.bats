@@ -404,6 +404,7 @@ teardown() {
     run create_database "shopdb" "shopuser" "secret-password-123"
     assert_failure
     assert_output --partial "credentials could not be saved"
+    assert_output --partial "ALTER USER"
     refute_output --partial "created successfully"
 }
 

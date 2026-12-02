@@ -88,7 +88,7 @@
 # configs, a database dump (written to ST_DB_BACKUP_DIR), and with
 # `vhost delete --remove-files` the site directory. Backups are not removed
 # automatically; they can take a lot of disk space. If a backup fails, a
-# deletion with --yes stops unless --allow-no-backup is given.
+# deletion or replacement with --yes stops unless --allow-no-backup is given.
 #ST_AUTO_BACKUP=true
 
 # Retention period in days. No cleanup runs automatically at the moment, so

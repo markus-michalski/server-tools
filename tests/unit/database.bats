@@ -972,17 +972,54 @@ _restore_recorder() {
     refute_output --partial "out.sql"
 }
 
-@test "export_to_file removes its temporary file when it is interrupted (#62)" {
+@test "export_to_file removes its temporary file when it is interrupted by INT or TERM (#62)" {
     export SUBPID_FILE="${TEST_TMPDIR}/subpid"
-    mock_command "mysqldump" 'echo "$PPID" >"$SUBPID_FILE"; kill -TERM "$PPID"; sleep 1'
     load_mysql_credentials
     require_root_controlled_path() { return 0; }
-    # Only the subshell that runs the dump may remove the file: the cleanup of
-    # the calling function would hide a missing trap
-    rm() { [[ "$BASHPID" == "$(cat "$SUBPID_FILE" 2>/dev/null)" ]] || return 0; command rm "$@"; }
-    run export_to_file "mydb" "${TEST_TMPDIR}/out.sql"
-    unset -f rm
-    assert_failure
-    run ls -A "$TEST_TMPDIR"
-    refute_output --partial "out.sql."
+    local sig
+    for sig in INT TERM; do
+        export SIGNAL="$sig"
+        mock_command "mysqldump" 'echo "$PPID" >"$SUBPID_FILE"; kill -"$SIGNAL" "$PPID"; sleep 1'
+        # Only the subshell that runs the dump may remove the file: the cleanup of
+        # the calling function would hide a missing trap
+        rm() { [[ "$BASHPID" == "$(cat "$SUBPID_FILE" 2>/dev/null)" ]] || return 0; command rm "$@"; }
+        run export_to_file "mydb" "${TEST_TMPDIR}/out.sql"
+        unset -f rm
+        assert_failure
+        run ls -A "$TEST_TMPDIR"
+        refute_output --partial "out.sql."
+    done
+}
+
+# --- review round 4: the MariaDB sandbox line breaks mysql --binary-mode (MDEV-34395) ---
+
+@test "restore_dump drops the MariaDB sandbox line that --binary-mode cannot read (#60)" {
+    _restore_recorder
+    local f
+    for f in '/*M!999999\- enable the sandbox mode */' '/*!999999\- enable the sandbox mode */'; do
+        printf '%s\n' "$f" "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/d.sql"
+        run restore_dump "mydb" "${TEST_TMPDIR}/d.sql"
+        assert_success
+        run cat "${TEST_TMPDIR}/mysql.stdin"
+        assert_output "CREATE TABLE t (a int);"
+    done
+}
+
+@test "restore_dump drops the sandbox line from gzip dumps and from dumps with CRLF lines (#60)" {
+    _restore_recorder
+    printf '%s\r\n' '/*M!999999\- enable the sandbox mode */' "CREATE TABLE t (a int);" | gzip >"${TEST_TMPDIR}/d.sql.gz"
+    run restore_dump "mydb" "${TEST_TMPDIR}/d.sql.gz"
+    assert_success
+    run cat "${TEST_TMPDIR}/mysql.stdin"
+    refute_output --partial "sandbox"
+    assert_output --partial "CREATE TABLE t"
+}
+
+@test "restore_dump leaves every other line alone, also a later sandbox-like one (#60)" {
+    _restore_recorder
+    printf '%s\n' "-- first line" '/*M!999999\- enable the sandbox mode */' "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/d.sql"
+    run restore_dump "mydb" "${TEST_TMPDIR}/d.sql"
+    assert_success
+    run cmp "${TEST_TMPDIR}/d.sql" "${TEST_TMPDIR}/mysql.stdin"
+    assert_success
 }

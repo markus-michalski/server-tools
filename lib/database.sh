@@ -254,19 +254,31 @@ dump_database() {
     echo "$output_file"
 }
 
+# Print a dump without the sandbox line a current MariaDB (mariadb-dump 10.5.25+,
+# 10.6.18+, 10.11.8+, 11.x) writes as its first line. It only switches the CLIENT
+# into sandbox mode, which --binary-mode does as well, but a client started with
+# --binary-mode stops on it with "Unknown command '\-'" (MDEV-34395), so
+# without this a restore of this tool's own exports would fail. Only the exact
+# first line is dropped.
+_without_sandbox_line() {
+    sed -E '1{/^\/\*M?!999999\\- enable the sandbox mode \*\/[[:space:]]*$/d}'
+}
+
 # Restore a dump (.sql, .sql.gz, .sql.zip) into a database.
 #
-# The mysql client runs with --binary-mode, which switches off every client
-# command except charset and delimiter: a dump cannot run programs (\! and
-# system) or read files (source) on this machine. --local-infile=0 keeps it from
-# reading local files with LOAD DATA LOCAL.
+# The mysql CLIENT runs with --binary-mode, which switches off every client
+# command except charset and delimiter (no \! or system to run programs, no
+# source to read client-side files), and with --local-infile=0 (no LOAD DATA
+# LOCAL). That is all this restricts.
 #
-# The statements of the dump are NOT checked. The restore runs with the
-# administrative MySQL account, so a dump can do whatever that account can:
-# create accounts, change grants, read and write other databases. Restore only
-# dumps you trust. A scan of the SQL was tried and dropped, because a list of
-# forbidden statements cannot be made complete (MySQL and MariaDB differ, and
-# routine bodies, qualified table names and DEFINER clauses stay out of reach);
+# The statements of the dump are NOT checked and run on the SERVER with the
+# administrative MySQL account, so a dump can still do whatever that account
+# can: create accounts, change grants, read and write other databases, and read
+# and write files the database server can reach (LOAD DATA INFILE, LOAD_FILE,
+# INTO OUTFILE; limited only by secure_file_priv). Restore only dumps you trust.
+# A scan of the SQL was tried and dropped, because a list of forbidden
+# statements cannot be made complete (MySQL and MariaDB differ, and routine
+# bodies, qualified table names and DEFINER clauses stay out of reach);
 # restoring with an account that only has rights on the target database would
 # be the real fix.
 restore_dump() {
@@ -288,13 +300,13 @@ restore_dump() {
         set -o pipefail
         case "$dump_file" in
             *.sql.gz)
-                gunzip -c "$dump_file" | "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --local-infile=0 --binary-mode "$db_name" 2>&1
+                gunzip -c "$dump_file" | _without_sandbox_line | "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --local-infile=0 --binary-mode "$db_name" 2>&1
                 ;;
             *.sql.zip)
-                unzip -p "$dump_file" | "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --local-infile=0 --binary-mode "$db_name" 2>&1
+                unzip -p "$dump_file" | _without_sandbox_line | "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --local-infile=0 --binary-mode "$db_name" 2>&1
                 ;;
             *.sql)
-                "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --local-infile=0 --binary-mode "$db_name" <"$dump_file" 2>&1
+                _without_sandbox_line <"$dump_file" | "$(mysql_bin)" --defaults-file="${ST_MYSQL_CONFIG_FILE}" --local-infile=0 --binary-mode "$db_name" 2>&1
                 ;;
         esac
     ) || rc=$?
@@ -343,9 +355,12 @@ export_to_file() {
         return 1
     fi
 
-    # Run in subshell to scope pipefail. On Ctrl-C and on kill the partial dump
-    # is removed here; a failing dump is removed by the code below. (Not an EXIT
-    # trap: that would also remove the finished dump before it is published.)
+    # Run in subshell to scope pipefail. On Ctrl-C, and when the whole process
+    # group is signalled, the partial dump is removed here; a failing dump is
+    # removed by the code below. A TERM sent to the main process alone does not
+    # reach this subshell and leaves the file (mode 600, in a directory only root
+    # can change). (Not an EXIT trap: that would also remove the finished dump
+    # before it is published.)
     local rc=0
     (
         trap 'rm -f -- "$part"; exit 130' INT

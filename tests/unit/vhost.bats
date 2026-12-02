@@ -1275,6 +1275,7 @@ stub_delete_vhost() {
             vhost_exists) return 0 ;;
             get_vhost_docroot) echo "${_WEB_ROOT}/site.example.com/html" ;;
             vhost_config_path) echo "$VHOST_CONF" ;;
+            reload) echo reload >>"${TEST_TMPDIR}/reload.log" ;;
             *) return 0 ;;
         esac
     }
@@ -1300,6 +1301,42 @@ stub_delete_vhost() {
     run bash -c "tar -tzf \"\$(ls '${ST_BACKUP_DIR}'/site_site.example.com_*.tar.gz)\""
     assert_success
     assert_output --partial "index.php"
+}
+
+@test "delete_vhost keeps the site files by default even with --yes (issue #34)" {
+    stub_delete_vhost
+    export ST_AUTO_CONFIRM=true
+    run delete_vhost "site.example.com"
+    assert_success
+    assert_output --partial "kept"
+    assert_file_exists "${_WEB_ROOT}/site.example.com/html/index.php"
+    assert_file_not_exists "$VHOST_CONF"
+}
+
+@test "delete_vhost keeps the site files when their archive fails (issue #36)" {
+    stub_delete_vhost
+    export ST_AUTO_CONFIRM=true
+    mock_command "tar" 'exit 1'
+    run delete_vhost "site.example.com" "true"
+    assert_failure
+    assert_file_exists "${_WEB_ROOT}/site.example.com/html/index.php"
+}
+
+@test "delete_vhost fails and still reloads when the site files cannot be removed (issue #34)" {
+    stub_delete_vhost
+    export ST_AUTO_CONFIRM=true
+    rm() {
+        # Only the removal of the site directory (rm -rf -- <dir>) fails
+        if [[ "$1" == "-rf" && "$2" == "--" ]]; then return 1; fi
+        command rm "$@"
+    }
+    run delete_vhost "site.example.com" "true"
+    assert_failure
+    assert_output --partial "Failed to delete site directory"
+    assert_output --partial "NOT removed"
+    refute_output --partial "Site directory deleted"
+    run cat "${TEST_TMPDIR}/reload.log"
+    assert_output "reload"
 }
 
 @test "remove_vhost_site_dir keeps site files without the explicit opt-in (issue #34)" {
@@ -1334,7 +1371,7 @@ stub_delete_vhost() {
     [[ -L "${_WEB_ROOT}/evil.example.com" ]] || skip "no symlink support"
 
     run remove_vhost_site_dir "evil.example.com" "true" "${_WEB_ROOT}/evil.example.com"
-    assert_success
+    assert_failure
     assert_output --partial "symlink"
     # The symlink target must be untouched
     assert_file_exists "${outside}/keep.txt"

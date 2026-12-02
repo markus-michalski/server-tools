@@ -388,7 +388,11 @@ create_database() {
         return 1
     }
     grant_privileges "$db_name" "$username" || return 1
-    save_credentials "$db_name" "$username" "$password"
+    if ! save_credentials "$db_name" "$username" "$password"; then
+        log_error "Database '$db_name' and user '$username' were created, but the credentials could not be saved"
+        [[ -t 1 ]] && echo "  Password:    $password"
+        return 1
+    fi
 
     audit_log "INFO" "Created database: $db_name with user: $username"
     log_info "Database '$db_name' created successfully"
@@ -422,7 +426,10 @@ create_db_for_user() {
 
     create_db_only "$db_name" || return 1
     grant_privileges "$db_name" "$username" || return 1
-    save_credentials "$db_name" "$username" "(existing user - no password stored)"
+    if ! save_credentials "$db_name" "$username" "(existing user - no password stored)"; then
+        log_error "Database '$db_name' was created and granted to '$username', but the credentials file could not be saved"
+        return 1
+    fi
 
     audit_log "INFO" "Created database: $db_name for existing user: $username"
     log_info "Database '$db_name' granted to user '$username'"
@@ -436,16 +443,27 @@ backup_database_before_delete() {
 
     [[ "$ST_AUTO_BACKUP" != "true" ]] && return 0
 
-    backup_before_delete "${ST_CREDENTIAL_DIR}/${db_name}.txt" "db_${db_name}" || return 1
+    local complete=true
+    local credentials_file="${ST_CREDENTIAL_DIR}/${db_name}.txt"
+
+    log_info "Auto-backup enabled, creating backup..."
+    if [[ -e "$credentials_file" ]] && ! create_backup "$credentials_file" "db_${db_name}"; then
+        complete=false
+    fi
 
     log_info "Dumping database '$db_name' before deletion..."
     local dump_file
     if dump_file=$(dump_database "$db_name"); then
         log_info "Database dump saved: $dump_file"
-        return 0
+    else
+        log_warn "Database dump failed."
+        complete=false
     fi
 
-    log_warn "Database dump failed."
+    [[ "$complete" == "true" ]] && return 0
+
+    # One question for both parts of the backup
+    log_warn "The backup of database '$db_name' is incomplete."
     confirm_continue_without_backup
 }
 

@@ -155,7 +155,37 @@ setup_cron_dir() {
     setup_cron_dir
     echo "x" > "${TEST_TMPDIR}/outside"
     run remove_cron "../outside"
+    assert_failure
+    assert_output --partial "No cron job named"
     assert_file_exists "${TEST_TMPDIR}/outside"
+}
+
+@test "remove_cron keeps the job when the confirmation is declined (issue #35)" {
+    setup_cron_dir
+    unset ST_AUTO_CONFIRM
+    run remove_cron "nightly" <<<"n"
+    assert_failure
+    assert_output --partial "Aborted"
+    assert_file_exists "${ST_CRON_DIR}/nightly"
+}
+
+@test "remove_cron keeps the job when its backup fails under --yes (issue #35)" {
+    setup_cron_dir
+    mock_command "tar" 'exit 1'
+    run remove_cron "nightly"
+    assert_failure
+    assert_file_exists "${ST_CRON_DIR}/nightly"
+}
+
+@test "remove_cron refuses a symlinked job file (issue #35)" {
+    setup_cron_dir
+    echo "x" > "${TEST_TMPDIR}/target"
+    ln -s "${TEST_TMPDIR}/target" "${ST_CRON_DIR}/linked" 2>/dev/null || skip "no symlink support"
+    [[ -L "${ST_CRON_DIR}/linked" ]] || skip "no symlink support"
+    run remove_cron "linked"
+    assert_failure
+    assert_output --partial "symlink"
+    assert_file_exists "${TEST_TMPDIR}/target"
 }
 
 @test "remove_cron keeps a backup of the deleted job (issue #35)" {

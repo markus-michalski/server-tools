@@ -577,3 +577,54 @@ teardown() {
     assert_success
     assert_output --partial "webserver-errors"
 }
+
+# --- CLI wiring of the options added for #34, #35 and #58 ---
+
+@test "cli_vhost delete keeps the site files by default (issue #34)" {
+    delete_vhost() { echo "delete domain=$1 remove_files=$2"; }
+    run cli_vhost delete --domain example.com
+    assert_success
+    assert_output "delete domain=example.com remove_files=false"
+}
+
+@test "cli_vhost delete --remove-files passes the explicit opt-in (issue #34)" {
+    delete_vhost() { echo "delete domain=$1 remove_files=$2"; }
+    run cli_vhost delete --domain example.com --remove-files
+    assert_success
+    assert_output "delete domain=example.com remove_files=true"
+}
+
+@test "--yes does not imply --remove-files (issue #34)" {
+    export ST_AUTO_CONFIRM=true
+    delete_vhost() { echo "delete domain=$1 remove_files=$2"; }
+    run cli_vhost delete --domain example.com
+    assert_output "delete domain=example.com remove_files=false"
+}
+
+@test "cli_cron remove passes --name as the job name (issue #35)" {
+    remove_cron() { echo "remove name=$1"; }
+    run cli_cron remove --name nightly
+    assert_success
+    assert_output "remove name=nightly"
+}
+
+@test "cli_cron remove still accepts --pattern as the job name and warns (issue #35)" {
+    remove_cron() { echo "remove name=$1"; }
+    run cli_cron remove --pattern nightly
+    assert_success
+    assert_output --partial "remove name=nightly"
+    assert_output --partial "deprecated"
+}
+
+@test "vhost help documents --remove-files and cron help documents --name (issues #34, #35)" {
+    run cli_vhost --help
+    assert_output --partial "--remove-files"
+    run cli_cron --help
+    assert_output --partial "--name <job-name>"
+}
+
+@test "the global --allow-no-backup flag exports ST_ALLOW_NO_BACKUP (issue #58)" {
+    run grep -A3 -e '--allow-no-backup)' "${PROJECT_ROOT}/bin/server-tools"
+    assert_success
+    assert_output --partial 'export ST_ALLOW_NO_BACKUP="true"'
+}

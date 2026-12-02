@@ -479,6 +479,11 @@ Create options:
   --no-welcome              Do not create a welcome page
   --force                   Replace an existing vhost configuration without asking
 
+Delete options:
+  --domain <domain>         Domain name (required)
+  --remove-files            Also delete the site directory /var/www/<domain> (--yes does not imply this;
+                            archived first when auto-backup is on)
+
 Audit options:
   --domain <domain>         Audit a single vhost (default: audit all vhosts)
 
@@ -631,7 +636,12 @@ cli_cron() {
             local name=""
             while [[ $# -gt 0 ]]; do
                 case "$1" in
-                    --name | --pattern)
+                    --name)
+                        name="$2"
+                        shift 2
+                        ;;
+                    --pattern)
+                        log_warn "--pattern is deprecated: its value is now the exact job name, not a search pattern. Use --name."
                         name="$2"
                         shift 2
                         ;;
@@ -652,6 +662,9 @@ Actions:
   add     Add cron job
   remove  Remove cron job
   list    List cron jobs
+
+Remove options:
+  --name <job-name>         Name of a job created with 'cron add' (exact match; other cron files are never touched)
 
 Run 'server-tools cron <action> --help' for details.
 EOF

@@ -232,8 +232,8 @@ setup_ssl_renewal() {
     local script_dir
     script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     local renewal_src="${script_dir}/ssl-renewal.sh"
-    local renewal_dest="/usr/local/bin/ssl-renewal.sh"
-    local cron_file="/etc/cron.d/ssl-renewal"
+    local renewal_dest="${ST_SSL_RENEWAL_DEST:-/usr/local/bin/ssl-renewal.sh}"
+    local cron_file="${ST_CRON_DIR:-/etc/cron.d}/ssl-renewal"
 
     # Install renewal script
     if [[ -f "$renewal_src" ]]; then
@@ -300,8 +300,9 @@ recreate_all_ssl() {
 
     # Find all domains with certificates and vhosts
     local domains=()
-    if [[ -d "/etc/letsencrypt/live" ]]; then
-        for cert_dir in /etc/letsencrypt/live/*/; do
+    local live_dir="${ST_LETSENCRYPT_LIVE_DIR:-/etc/letsencrypt/live}"
+    if [[ -d "$live_dir" ]]; then
+        for cert_dir in "$live_dir"/*/; do
             if [[ -d "$cert_dir" ]]; then
                 local domain
                 domain=$(basename "$cert_dir")

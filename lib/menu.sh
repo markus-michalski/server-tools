@@ -275,7 +275,7 @@ vhost_menu() {
                 press_enter
                 ;;
             3)
-                local domain
+                local domain rm_choice
                 list_vhosts || true
                 echo ""
                 read -r -p "Domain to delete: " domain

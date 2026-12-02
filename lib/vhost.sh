@@ -618,26 +618,26 @@ remove_vhost_site_dir() {
         return 0
     fi
     if [[ -L "$site_dir" ]]; then
-        log_warn "Site directory is a symlink, not deleted: ${site_dir}"
-        return 0
+        log_error "Site directory is a symlink, not deleted: ${site_dir}"
+        return 1
     fi
     if [[ ! -d "$site_dir" ]]; then
-        log_warn "Site path is not a directory, not deleted: ${site_dir}"
-        return 0
+        log_error "Site path is not a directory, not deleted: ${site_dir}"
+        return 1
     fi
 
     local resolved web_root_resolved
     resolved=$(realpath "$site_dir" 2>/dev/null) || {
-        log_warn "Cannot resolve site directory, not deleted: ${site_dir}"
-        return 0
+        log_error "Cannot resolve site directory, not deleted: ${site_dir}"
+        return 1
     }
     web_root_resolved=$(realpath "$_WEB_ROOT" 2>/dev/null) || {
-        log_warn "Cannot resolve web root: ${_WEB_ROOT}"
-        return 0
+        log_error "Cannot resolve web root: ${_WEB_ROOT}"
+        return 1
     }
     if [[ "$(dirname "$resolved")" != "$web_root_resolved" ]]; then
-        log_warn "Site directory is not a direct child of ${_WEB_ROOT}, not deleted: ${resolved}"
-        return 0
+        log_error "Site directory is not a direct child of ${_WEB_ROOT}, not deleted: ${resolved}"
+        return 1
     fi
 
     if [[ -n "$docroot" ]]; then
@@ -648,7 +648,10 @@ remove_vhost_site_dir() {
         fi
     fi
 
-    rm -rf "$resolved"
+    if ! rm -rf -- "$resolved"; then
+        log_error "Failed to delete site directory: ${resolved}"
+        return 1
+    fi
     log_info "Site directory deleted: ${resolved}"
     audit_log "INFO" "Deleted site directory: ${resolved}"
 }
@@ -721,11 +724,18 @@ delete_vhost() {
     remove_logrotate "$domain"
 
     # Remove the site files only on an explicit opt-in (never implied by --yes)
-    remove_vhost_site_dir "$domain" "$remove_files" "$docroot"
+    # A refused or failed removal does not stop the cleanup below, but the
+    # command ends with a failure so that scripts can tell
+    local site_rc=0
+    remove_vhost_site_dir "$domain" "$remove_files" "$docroot" || site_rc=1
 
     _ws_dispatch reload || log_warn "Webserver reload failed"
 
     audit_log "INFO" "Deleted virtual host: $domain"
+    if [[ $site_rc -ne 0 ]]; then
+        log_error "Virtual host '$domain' was removed, but its site files were NOT removed"
+        return 1
+    fi
     log_info "Virtual host '$domain' deleted"
 }
 

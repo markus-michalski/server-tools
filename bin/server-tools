@@ -60,7 +60,7 @@ OPTIONS:
 
 GLOBAL FLAGS:
   --yes, -y                 Auto-confirm prompts (replacing a vhost needs --force)
-  --allow-no-backup         With --yes: continue a deletion even if its backup failed
+  --allow-no-backup         With --yes: continue a deletion or replacement even if its backup failed
   --quiet, -q               Reduce output
 
 EXAMPLES:

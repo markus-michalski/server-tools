@@ -115,7 +115,7 @@ Key settings:
 | `ST_DEFAULT_PHP_VERSION` | `8.3` | Default PHP version for new vHosts |
 | `ST_CERTBOT_EMAIL` | `admin@example.com` | Default email for Let's Encrypt |
 | `ST_PASSWORD_LENGTH` | `25` | Generated password length |
-| `ST_AUTO_BACKUP` | `true` | Back up files before they are deleted or replaced |
+| `ST_AUTO_BACKUP` | `true` | Back up configs, database dumps and (with `--remove-files`) site directories before they are deleted or replaced; backups are not removed automatically |
 | `ST_AUDIT_LOGGING` | `true` | Enable security audit logging |
 
 See [conf/server-tools.conf.example](conf/server-tools.conf.example) for all options.

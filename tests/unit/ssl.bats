@@ -149,6 +149,42 @@ teardown() {
     assert_output --partial "only supports Apache"
 }
 
+# Issue #32: ((success++)) returns 1 on the first increment, which aborts the
+# loop under `set -e` once the function is called without `|| true`.
+@test "recreate_all_ssl handles every domain under set -e (issue #32)" {
+    export ST_LETSENCRYPT_LIVE_DIR="${TEST_TMPDIR}/live"
+    mkdir -p "${ST_LETSENCRYPT_LIVE_DIR}/a.example.com" "${ST_LETSENCRYPT_LIVE_DIR}/b.example.com"
+    export ST_AUTO_CONFIRM=true ST_WEBSERVER=apache
+    mock_command "certbot" 'exit 0'
+    mock_command "systemctl" 'exit 0'
+
+    run bash -c "set -euo pipefail; source '${PROJECT_ROOT}/lib/ssl.sh'; apache_vhost_exists() { return 0; }; apache_disable_site() { :; }; apache_reload() { :; }; recreate_all_ssl"
+    assert_success
+    assert_output --partial "Results: 2/2 successful"
+}
+
+# Issue #59: the cron file could not be written, which was not reported
+@test "setup_ssl_renewal fails when the renewal cron file cannot be written (issue #59)" {
+    export ST_WEBSERVER=apache
+    export ST_SSL_RENEWAL_DEST="${TEST_TMPDIR}/ssl-renewal.sh"
+    export ST_CRON_DIR="${TEST_TMPDIR}/missing/cron.d"
+
+    run setup_ssl_renewal
+    assert_failure
+    refute_output --partial "SSL renewal configured"
+}
+
+@test "setup_ssl_renewal fails when the renewal script cannot be written (issue #59)" {
+    export ST_WEBSERVER=apache
+    export ST_SSL_RENEWAL_DEST="${TEST_TMPDIR}/missing/ssl-renewal.sh"
+    export ST_CRON_DIR="${TEST_TMPDIR}/cron.d"
+    mkdir -p "$ST_CRON_DIR"
+
+    run setup_ssl_renewal
+    assert_failure
+    refute_output --partial "SSL renewal configured"
+}
+
 # --- list_certificates ---
 
 @test "list_certificates shows message when certbot not installed" {

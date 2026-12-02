@@ -84,11 +84,15 @@
 
 # --- Features ---
 
-# Back up files before they are deleted or replaced (e.g. vhost and logrotate
-# configs)
+# Back up before something is deleted or replaced: vhost, logrotate and cron
+# configs, a database dump (written to ST_DB_BACKUP_DIR), and with
+# `vhost delete --remove-files` the site directory. Backups are not removed
+# automatically; they can take a lot of disk space. If a backup fails, a
+# deletion with --yes stops unless --allow-no-backup is given.
 #ST_AUTO_BACKUP=true
 
-# Backup retention in days (cleanup removes older backups)
+# Retention period in days. No cleanup runs automatically at the moment, so
+# this setting has no effect on stored backups.
 #ST_BACKUP_RETENTION_DAYS=30
 
 # Enable audit logging

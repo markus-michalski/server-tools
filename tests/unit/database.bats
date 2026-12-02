@@ -392,6 +392,37 @@ teardown() {
     refute_output --partial "Credentials saved"
 }
 
+@test "create_database fails and reports no success when the credentials cannot be saved (issue #59)" {
+    mock_command "mysql" '
+        for arg in "$@"; do
+            [[ "$arg" == "USE "* ]] && exit 1
+        done
+        exit 0
+    '
+    safe_write_file() { return 1; }
+    load_mysql_credentials
+    run create_database "shopdb" "shopuser" "secret-password-123"
+    assert_failure
+    assert_output --partial "credentials could not be saved"
+    refute_output --partial "created successfully"
+}
+
+@test "create_db_for_user fails and reports no success when the credentials cannot be saved (issue #59)" {
+    mock_command "mysql" '
+        for arg in "$@"; do
+            [[ "$arg" == "USE "* ]] && exit 1
+            [[ "$arg" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 1; exit 0; }
+        done
+        exit 0
+    '
+    safe_write_file() { return 1; }
+    load_mysql_credentials
+    run create_db_for_user "shopdb" "shopuser"
+    assert_failure
+    assert_output --partial "could not be saved"
+    refute_output --partial "granted to user"
+}
+
 # --- SQL failures propagate (issue #57) ---
 
 # mysql mock: logs every statement, answers user lookups, fails on the statement
@@ -498,6 +529,34 @@ setup_delete_db() {
     assert_failure
     run grep -c "DROP DATABASE" "${TEST_TMPDIR}/mysql.log"
     assert_output "0"
+}
+
+@test "backup_database_before_delete writes nothing when auto-backup is off (issue #36)" {
+    setup_delete_db
+    ST_AUTO_BACKUP=false
+    run backup_database_before_delete "shopdb"
+    assert_success
+    assert_equal "$(find "$ST_BACKUP_DIR" -type f | wc -l)" "0"
+    assert_dir_not_exists "$ST_DB_BACKUP_DIR"
+}
+
+@test "backup_database_before_delete asks once when the dump fails interactively (issue #36)" {
+    setup_delete_db
+    mock_command "mysqldump" 'exit 1'
+    run backup_database_before_delete "shopdb" <<<"y"
+    assert_success
+    run backup_database_before_delete "shopdb" <<<"n"
+    assert_failure
+}
+
+@test "backup_database_before_delete asks only once when both parts of the backup fail (issue #36)" {
+    setup_delete_db
+    mock_command "mysqldump" 'exit 1'
+    mock_command "tar" 'exit 1'
+    confirm() { echo "ASKED: $1"; return 0; }
+    run backup_database_before_delete "shopdb"
+    assert_success
+    assert_equal "$(grep -c 'ASKED' <<<"$output")" "1"
 }
 
 @test "delete_database_keep_user takes no backup when declined, dumps when confirmed (issue #36)" {

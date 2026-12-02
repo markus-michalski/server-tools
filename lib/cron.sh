@@ -136,7 +136,11 @@ remove_cron() {
 
     local file
     file="${dir}/$(cron_file_name "$name")"
-    if [[ ! -f "$file" || -L "$file" ]]; then
+    if [[ -L "$file" ]]; then
+        log_error "Cron job '$(basename "$file")' is a symlink, not removing it"
+        return 1
+    fi
+    if [[ ! -f "$file" ]]; then
         log_warn "No cron job named '$name' found"
         return 1
     fi

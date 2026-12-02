@@ -24,6 +24,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Security
 - Nothing yet
 
+## [3.0.1] - 2026-12-02
+
+### Fixed
+- safer harden runs and correct repository URL (#67)
+
 ## [3.0.0] - 2026-12-01
 
 ### Fixed
@@ -157,7 +162,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Interactive menu system
 - Single-file architecture
 
-[Unreleased]: https://github.com/markus-michalski/server-tools-v2/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/markus-michalski/server-tools-v2/compare/v3.0.1...HEAD
 [2.0.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.0.0
 [2.1.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.1.0
 [2.1.1]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.1.1
@@ -170,3 +175,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 [2.5.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.5.0
 [2.5.1]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v2.5.1
 [3.0.0]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v3.0.0
+[3.0.1]: https://github.com/markus-michalski/server-tools-v2/releases/tag/v3.0.1

@@ -1254,3 +1254,62 @@ count_logrotate_backups() {
     assert_success
     assert_equal "$(grep -c 'webserver log directory' <<<"$output")" "1"
 }
+
+# =============================================================================
+# SITE DIRECTORY REMOVAL ON DELETE (issue #34)
+# =============================================================================
+# delete_vhost must never remove the DocumentRoot/site files just because
+# --yes was passed. Removal requires an explicit opt-in (remove_files=true),
+# the guard validates the real resolved path, and the removed path is a direct
+# child of the web root.
+
+@test "remove_vhost_site_dir keeps site files without the explicit opt-in (issue #34)" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/site.example.com/html"
+    echo "data" > "${_WEB_ROOT}/site.example.com/html/index.php"
+
+    # remove_files=false, even though ST_AUTO_CONFIRM would auto-answer prompts
+    export ST_AUTO_CONFIRM=true
+    run remove_vhost_site_dir "site.example.com" "false" "${_WEB_ROOT}/site.example.com/html"
+    assert_success
+    assert_dir_exists "${_WEB_ROOT}/site.example.com"
+    assert_output --partial "kept"
+}
+
+@test "remove_vhost_site_dir removes the site directory with the explicit opt-in (issue #34)" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/site.example.com/html"
+
+    run remove_vhost_site_dir "site.example.com" "true" "${_WEB_ROOT}/site.example.com/html"
+    assert_success
+    assert_dir_not_exists "${_WEB_ROOT}/site.example.com"
+    assert_output --partial "${_WEB_ROOT}/site.example.com"
+}
+
+@test "remove_vhost_site_dir refuses to follow a symlinked domain directory (issue #34)" {
+    setup_web_root
+    local outside="${TEST_TMPDIR}/outside"
+    mkdir -p "$outside"
+    echo "precious" > "${outside}/keep.txt"
+    ln -s "$outside" "${_WEB_ROOT}/evil.example.com" 2>/dev/null || skip "no symlink support"
+    [[ -L "${_WEB_ROOT}/evil.example.com" ]] || skip "no symlink support"
+
+    run remove_vhost_site_dir "evil.example.com" "true" "${_WEB_ROOT}/evil.example.com"
+    assert_success
+    assert_output --partial "symlink"
+    # The symlink target must be untouched
+    assert_file_exists "${outside}/keep.txt"
+}
+
+@test "remove_vhost_site_dir warns when the DocumentRoot lives outside the site dir (issue #34)" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/site.example.com"
+    local custom="${TEST_TMPDIR}/custom-docroot"
+    mkdir -p "$custom"
+
+    run remove_vhost_site_dir "site.example.com" "true" "$custom"
+    assert_success
+    assert_output --partial "outside"
+    # Custom docroot outside the web root is not removed
+    assert_dir_exists "$custom"
+}

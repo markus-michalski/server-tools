@@ -279,7 +279,10 @@ vhost_menu() {
                 list_vhosts || true
                 echo ""
                 read -r -p "Domain to delete: " domain
-                delete_vhost "$domain" || true
+                local remove_files="false"
+                read -r -p "Also delete the site files in ${_WEB_ROOT}/${domain}? (y/N): " rm_choice
+                [[ "$rm_choice" =~ ^[yY] ]] && remove_files="true"
+                delete_vhost "$domain" "$remove_files" || true
                 press_enter
                 ;;
             4)

@@ -359,18 +359,22 @@ cli_vhost() {
             fi
             ;;
         delete)
-            local domain=""
+            local domain="" remove_files="false"
             while [[ $# -gt 0 ]]; do
                 case "$1" in
                     --domain)
                         domain="$2"
                         shift 2
                         ;;
+                    --remove-files)
+                        remove_files="true"
+                        shift
+                        ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$domain" ]] && cli_usage "vhost delete" "--domain <domain>"
-            delete_vhost "$domain"
+            [[ -z "$domain" ]] && cli_usage "vhost delete" "--domain <domain> [--remove-files]"
+            delete_vhost "$domain" "$remove_files"
             ;;
         list)
             list_vhosts

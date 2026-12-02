@@ -359,18 +359,22 @@ cli_vhost() {
             fi
             ;;
         delete)
-            local domain=""
+            local domain="" remove_files="false"
             while [[ $# -gt 0 ]]; do
                 case "$1" in
                     --domain)
                         domain="$2"
                         shift 2
                         ;;
+                    --remove-files)
+                        remove_files="true"
+                        shift
+                        ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$domain" ]] && cli_usage "vhost delete" "--domain <domain>"
-            delete_vhost "$domain"
+            [[ -z "$domain" ]] && cli_usage "vhost delete" "--domain <domain> [--remove-files]"
+            delete_vhost "$domain" "$remove_files"
             ;;
         list)
             list_vhosts
@@ -474,6 +478,11 @@ Create options:
   --docroot <path>          Custom DocumentRoot (for type=php)
   --no-welcome              Do not create a welcome page
   --force                   Replace an existing vhost configuration without asking
+
+Delete options:
+  --domain <domain>         Domain name (required)
+  --remove-files            Also delete the site directory /var/www/<domain> (--yes does not imply this;
+                            archived first when auto-backup is on)
 
 Audit options:
   --domain <domain>         Audit a single vhost (default: audit all vhosts)
@@ -624,18 +633,23 @@ cli_cron() {
             add_cron "$schedule" "$command" "$name"
             ;;
         remove)
-            local pattern=""
+            local name=""
             while [[ $# -gt 0 ]]; do
                 case "$1" in
+                    --name)
+                        name="$2"
+                        shift 2
+                        ;;
                     --pattern)
-                        pattern="$2"
+                        log_warn "--pattern is deprecated: its value is now the exact job name, not a search pattern. Use --name."
+                        name="$2"
                         shift 2
                         ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$pattern" ]] && cli_usage "cron remove" "--pattern <search>"
-            remove_cron "$pattern"
+            [[ -z "$name" ]] && cli_usage "cron remove" "--name <job-name>"
+            remove_cron "$name"
             ;;
         list)
             list_crons
@@ -648,6 +662,9 @@ Actions:
   add     Add cron job
   remove  Remove cron job
   list    List cron jobs
+
+Remove options:
+  --name <job-name>         Name of a job created with 'cron add' (exact match; other cron files are never touched)
 
 Run 'server-tools cron <action> --help' for details.
 EOF

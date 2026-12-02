@@ -360,6 +360,220 @@ teardown() {
     assert_output --partial "No user databases"
 }
 
+# Issue #32: ((count++)) returns exit 1 on the first increment (count == 0),
+# so `server-tools db backup-all` aborted after the first database under
+# `set -e`. Reproduce with two user databases under strict mode.
+@test "backup_all_databases backs up every database under set -e (issue #32)" {
+    export ST_DB_BACKUP_DIR="${TEST_TMPDIR}/db-backups"
+    mock_command "mysql" '
+        for arg in "$@"; do
+            if [[ "$arg" == *"SHOW DATABASES"* ]]; then
+                echo "Database"
+                echo "shop_one"
+                echo "shop_two"
+                exit 0
+            fi
+        done
+        exit 0
+    '
+    mock_command "mysqldump" 'echo "CREATE TABLE t"'
+
+    run bash -c "set -euo pipefail; source '${PROJECT_ROOT}/lib/database.sh'; load_mysql_credentials; backup_all_databases"
+    assert_success
+    assert_output --partial "2 databases backed up"
+}
+
+# --- Write failures are not reported as success (issue #59) ---
+
+@test "save_credentials fails and reports no success when the file cannot be written (issue #59)" {
+    safe_write_file() { return 1; }
+    run save_credentials "shopdb" "shopuser" "secret-password-123"
+    assert_failure
+    refute_output --partial "Credentials saved"
+}
+
+@test "create_database fails and reports no success when the credentials cannot be saved (issue #59)" {
+    mock_command "mysql" '
+        for arg in "$@"; do
+            [[ "$arg" == "USE "* ]] && exit 1
+        done
+        exit 0
+    '
+    safe_write_file() { return 1; }
+    load_mysql_credentials
+    run create_database "shopdb" "shopuser" "secret-password-123"
+    assert_failure
+    assert_output --partial "credentials could not be saved"
+    assert_output --partial "ALTER USER"
+    refute_output --partial "created successfully"
+}
+
+@test "create_db_for_user fails and reports no success when the credentials cannot be saved (issue #59)" {
+    mock_command "mysql" '
+        for arg in "$@"; do
+            [[ "$arg" == "USE "* ]] && exit 1
+            [[ "$arg" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 1; exit 0; }
+        done
+        exit 0
+    '
+    safe_write_file() { return 1; }
+    load_mysql_credentials
+    run create_db_for_user "shopdb" "shopuser"
+    assert_failure
+    assert_output --partial "could not be saved"
+    refute_output --partial "granted to user"
+}
+
+# --- SQL failures propagate (issue #57) ---
+
+# mysql mock: logs every statement, answers user lookups, fails on the statement
+# containing $1
+mock_mysql_failing_on() {
+    export MYSQL_FAIL_ON="$1"
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    mock_command "mysql" '
+        echo "$*" >>"$MYSQL_LOG"
+        for arg in "$@"; do
+            [[ "$arg" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 1; exit 0; }
+            if [[ "$arg" == *"$MYSQL_FAIL_ON"* ]]; then
+                echo "ERROR 1396: statement failed"
+                exit 1
+            fi
+        done
+        exit 0
+    '
+    load_mysql_credentials
+}
+
+@test "grant and revoke helpers fail when their SQL statement fails (issue #57)" {
+    mock_mysql_failing_on "GRANT ALL"
+    run grant_privileges "shopdb" "shopuser"
+    assert_failure
+    mock_mysql_failing_on "REVOKE ALL"
+    run revoke_privileges "shopdb" "shopuser"
+    assert_failure
+    mock_mysql_failing_on "GRANT SELECT ON"
+    run grant_readonly "shopdb" "shopuser"
+    assert_failure
+    mock_mysql_failing_on "GRANT SELECT, INSERT"
+    run grant_readwrite "shopdb" "shopuser"
+    assert_failure
+}
+
+@test "drop_user_only fails when DROP USER fails (issue #57)" {
+    mock_mysql_failing_on "DROP USER"
+    run drop_user_only "shopuser"
+    assert_failure
+}
+
+@test "reassign_db_to_user restores the old grant when the new GRANT fails (issue #57)" {
+    mock_mysql_failing_on "TO 'newuser'"
+    run reassign_db_to_user "shopdb" "olduser" "newuser"
+    assert_failure
+    run grep -c "GRANT ALL PRIVILEGES .* TO 'olduser'" "$MYSQL_LOG"
+    assert_output "1"
+}
+
+@test "reassign_db_to_user stops when REVOKE fails (issue #57)" {
+    mock_mysql_failing_on "REVOKE ALL"
+    run reassign_db_to_user "shopdb" "olduser" "newuser"
+    assert_failure
+    run grep -c "GRANT ALL" "$MYSQL_LOG"
+    assert_output "0"
+}
+
+@test "delete_database warns when DROP USER fails (issue #57)" {
+    setup_delete_db
+    mock_mysql_failing_on "DROP USER"
+    export ST_AUTO_CONFIRM=true
+    run delete_database "shopdb" "shopuser" "true"
+    assert_output --partial "Failed to drop user"
+}
+
+# --- Backup before delete (issue #36) ---
+
+setup_delete_db() {
+    export ST_DB_BACKUP_DIR="${TEST_TMPDIR}/db-backups"
+    mock_command "mysql" 'exit 0'
+    mock_command "mysqldump" 'echo "CREATE TABLE t"'
+    echo "credentials" > "${ST_CREDENTIAL_DIR}/shopdb.txt"
+    load_mysql_credentials
+}
+
+@test "delete_database takes no backup when the deletion is declined (issue #36)" {
+    setup_delete_db
+    run delete_database "shopdb" <<<"n"
+    assert_failure
+    assert_equal "$(find "$ST_BACKUP_DIR" -type f | wc -l)" "0"
+    assert_dir_not_exists "$ST_DB_BACKUP_DIR"
+}
+
+@test "delete_database dumps the database content before dropping it (issue #36)" {
+    setup_delete_db
+    export ST_AUTO_CONFIRM=true
+    run delete_database "shopdb"
+    assert_success
+    run bash -c "gzip -dc '${ST_DB_BACKUP_DIR}'/db_shopdb_*.sql.gz"
+    assert_success
+    assert_output --partial "CREATE TABLE t"
+    run bash -c "ls '${ST_BACKUP_DIR}'/db_shopdb_*.tar.gz"
+    assert_success
+}
+
+@test "delete_database does not drop the database under --yes when the dump fails (issue #58)" {
+    setup_delete_db
+    mock_command "mysqldump" 'exit 1'
+    mock_command "mysql" 'echo "$*" >>"${TEST_TMPDIR}/mysql.log"; exit 0'
+    export ST_AUTO_CONFIRM=true
+
+    run delete_database "shopdb"
+    assert_failure
+    run grep -c "DROP DATABASE" "${TEST_TMPDIR}/mysql.log"
+    assert_output "0"
+}
+
+@test "backup_database_before_delete writes nothing when auto-backup is off (issue #36)" {
+    setup_delete_db
+    ST_AUTO_BACKUP=false
+    run backup_database_before_delete "shopdb"
+    assert_success
+    assert_equal "$(find "$ST_BACKUP_DIR" -type f | wc -l)" "0"
+    assert_dir_not_exists "$ST_DB_BACKUP_DIR"
+}
+
+@test "backup_database_before_delete asks once when the dump fails interactively (issue #36)" {
+    setup_delete_db
+    mock_command "mysqldump" 'exit 1'
+    run backup_database_before_delete "shopdb" <<<"y"
+    assert_success
+    run backup_database_before_delete "shopdb" <<<"n"
+    assert_failure
+}
+
+@test "backup_database_before_delete asks only once when both parts of the backup fail (issue #36)" {
+    setup_delete_db
+    mock_command "mysqldump" 'exit 1'
+    mock_command "tar" 'exit 1'
+    confirm() { echo "ASKED: $1"; return 0; }
+    run backup_database_before_delete "shopdb"
+    assert_success
+    assert_equal "$(grep -c 'ASKED' <<<"$output")" "1"
+}
+
+@test "delete_database_keep_user takes no backup when declined, dumps when confirmed (issue #36)" {
+    setup_delete_db
+    run delete_database_keep_user "shopdb" "" <<<"n"
+    assert_failure
+    assert_equal "$(find "$ST_BACKUP_DIR" -type f | wc -l)" "0"
+    assert_dir_not_exists "$ST_DB_BACKUP_DIR"
+
+    export ST_AUTO_CONFIRM=true
+    run delete_database_keep_user "shopdb" ""
+    assert_success
+    run bash -c "ls '${ST_DB_BACKUP_DIR}'/db_shopdb_*.sql.gz"
+    assert_success
+}
+
 # --- Restore operations ---
 
 @test "restore_database rejects invalid database name" {

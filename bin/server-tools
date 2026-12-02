@@ -60,6 +60,7 @@ OPTIONS:
 
 GLOBAL FLAGS:
   --yes, -y                 Auto-confirm prompts (replacing a vhost needs --force)
+  --allow-no-backup         With --yes: continue a deletion or replacement even if its backup failed
   --quiet, -q               Reduce output
 
 EXAMPLES:
@@ -92,6 +93,10 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --yes | -y)
             export ST_AUTO_CONFIRM="true"
+            shift
+            ;;
+        --allow-no-backup)
+            export ST_ALLOW_NO_BACKUP="true"
             shift
             ;;
         --quiet | -q)

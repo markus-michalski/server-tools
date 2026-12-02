@@ -55,3 +55,30 @@ teardown() {
     assert_success
     assert_output "harden all"
 }
+
+@test "vhost menu delete keeps the site files by default (issue #34)" {
+    list_vhosts() { :; }
+    delete_vhost() { echo "delete domain=$1 remove_files=$2"; }
+    CHOICES=(3 11)
+    run vhost_menu <<<$'example.com\n\n'
+    assert_success
+    assert_line "delete domain=example.com remove_files=false"
+}
+
+@test "vhost menu delete removes the site files only after an explicit yes (issue #34)" {
+    list_vhosts() { :; }
+    delete_vhost() { echo "delete domain=$1 remove_files=$2"; }
+    CHOICES=(3 11)
+    run vhost_menu <<<$'example.com\ny\n'
+    assert_success
+    assert_line "delete domain=example.com remove_files=true"
+}
+
+@test "cron menu removes a job by its name (issue #35)" {
+    list_crons() { :; }
+    remove_cron() { echo "remove name=$1"; }
+    CHOICES=(2 4)
+    run cron_menu <<<$'nightly\n'
+    assert_success
+    assert_line "remove name=nightly"
+}

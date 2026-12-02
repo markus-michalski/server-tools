@@ -1254,3 +1254,148 @@ count_logrotate_backups() {
     assert_success
     assert_equal "$(grep -c 'webserver log directory' <<<"$output")" "1"
 }
+
+# =============================================================================
+# SITE DIRECTORY REMOVAL ON DELETE (issue #34)
+# =============================================================================
+# delete_vhost must never remove the DocumentRoot/site files just because
+# --yes was passed. Removal requires an explicit opt-in (remove_files=true),
+# the guard validates the real resolved path, and the removed path is a direct
+# child of the web root.
+
+# Stand in for the webserver backend so delete_vhost runs against temp paths
+stub_delete_vhost() {
+    setup_web_root
+    VHOST_CONF="${TEST_TMPDIR}/site.conf"
+    echo "conf" >"$VHOST_CONF"
+    mkdir -p "${_WEB_ROOT}/site.example.com/html"
+    echo "page" >"${_WEB_ROOT}/site.example.com/html/index.php"
+    _ws_dispatch() {
+        case "$1" in
+            vhost_exists) return 0 ;;
+            get_vhost_docroot) echo "${_WEB_ROOT}/site.example.com/html" ;;
+            vhost_config_path) echo "$VHOST_CONF" ;;
+            reload) echo reload >>"${TEST_TMPDIR}/reload.log" ;;
+            *) return 0 ;;
+        esac
+    }
+    apache_disable_site() { :; }
+}
+
+@test "delete_vhost takes no backup when the deletion is declined (issue #36)" {
+    stub_delete_vhost
+    run delete_vhost "site.example.com" "true" <<<"n"
+    assert_failure
+    assert_equal "$(find "$ST_BACKUP_DIR" -type f | wc -l)" "0"
+    assert_dir_exists "${_WEB_ROOT}/site.example.com"
+}
+
+@test "delete_vhost archives the site files it removes (issue #36)" {
+    stub_delete_vhost
+    export ST_AUTO_CONFIRM=true
+    run delete_vhost "site.example.com" "true"
+    assert_success
+    assert_dir_not_exists "${_WEB_ROOT}/site.example.com"
+    run bash -c "ls '${ST_BACKUP_DIR}'/vhost_site.example.com_*.tar.gz"
+    assert_success
+    run bash -c "tar -tzf \"\$(ls '${ST_BACKUP_DIR}'/site_site.example.com_*.tar.gz)\""
+    assert_success
+    assert_output --partial "index.php"
+}
+
+@test "delete_vhost keeps the site files by default even with --yes (issue #34)" {
+    stub_delete_vhost
+    export ST_AUTO_CONFIRM=true
+    run delete_vhost "site.example.com"
+    assert_success
+    assert_output --partial "kept"
+    assert_file_exists "${_WEB_ROOT}/site.example.com/html/index.php"
+    assert_file_not_exists "$VHOST_CONF"
+}
+
+@test "delete_vhost keeps the site files when their archive fails (issue #36)" {
+    stub_delete_vhost
+    export ST_AUTO_CONFIRM=true
+    mock_command "tar" 'exit 1'
+    run delete_vhost "site.example.com" "true"
+    assert_failure
+    assert_file_exists "${_WEB_ROOT}/site.example.com/html/index.php"
+}
+
+@test "delete_vhost fails and still reloads when the site files cannot be removed (issue #34)" {
+    stub_delete_vhost
+    export ST_AUTO_CONFIRM=true
+    rm() {
+        # Only the removal of the site directory (rm -rf -- <dir>) fails
+        if [[ "$1" == "-rf" && "$2" == "--" ]]; then return 1; fi
+        command rm "$@"
+    }
+    run delete_vhost "site.example.com" "true"
+    assert_failure
+    assert_output --partial "Failed to delete site directory"
+    assert_output --partial "not (completely) removed"
+    refute_output --partial "Site directory deleted"
+    run cat "${TEST_TMPDIR}/reload.log"
+    assert_output "reload"
+}
+
+@test "remove_vhost_site_dir keeps site files without the explicit opt-in (issue #34)" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/site.example.com/html"
+    echo "data" > "${_WEB_ROOT}/site.example.com/html/index.php"
+
+    # remove_files=false, even though ST_AUTO_CONFIRM would auto-answer prompts
+    export ST_AUTO_CONFIRM=true
+    run remove_vhost_site_dir "site.example.com" "false" "${_WEB_ROOT}/site.example.com/html"
+    assert_success
+    assert_dir_exists "${_WEB_ROOT}/site.example.com"
+    assert_output --partial "kept"
+}
+
+@test "remove_vhost_site_dir removes the site directory with the explicit opt-in (issue #34)" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/site.example.com/html"
+
+    run remove_vhost_site_dir "site.example.com" "true" "${_WEB_ROOT}/site.example.com/html"
+    assert_success
+    assert_dir_not_exists "${_WEB_ROOT}/site.example.com"
+    assert_output --partial "${_WEB_ROOT}/site.example.com"
+}
+
+@test "remove_vhost_site_dir refuses to follow a symlinked domain directory (issue #34)" {
+    setup_web_root
+    local outside="${TEST_TMPDIR}/outside"
+    mkdir -p "$outside"
+    echo "precious" > "${outside}/keep.txt"
+    ln -s "$outside" "${_WEB_ROOT}/evil.example.com" 2>/dev/null || skip "no symlink support"
+    [[ -L "${_WEB_ROOT}/evil.example.com" ]] || skip "no symlink support"
+
+    run remove_vhost_site_dir "evil.example.com" "true" "${_WEB_ROOT}/evil.example.com"
+    assert_failure
+    assert_output --partial "symlink"
+    # The symlink target must be untouched
+    assert_file_exists "${outside}/keep.txt"
+}
+
+@test "remove_vhost_site_dir fails for a regular file at the site path (issue #34)" {
+    setup_web_root
+    echo "not a directory" > "${_WEB_ROOT}/file.example.com"
+
+    run remove_vhost_site_dir "file.example.com" "true" ""
+    assert_failure
+    assert_output --partial "not a directory"
+    assert_file_exists "${_WEB_ROOT}/file.example.com"
+}
+
+@test "remove_vhost_site_dir warns when the DocumentRoot lives outside the site dir (issue #34)" {
+    setup_web_root
+    mkdir -p "${_WEB_ROOT}/site.example.com"
+    local custom="${TEST_TMPDIR}/custom-docroot"
+    mkdir -p "$custom"
+
+    run remove_vhost_site_dir "site.example.com" "true" "$custom"
+    assert_success
+    assert_output --partial "outside"
+    # Custom docroot outside the web root is not removed
+    assert_dir_exists "$custom"
+}

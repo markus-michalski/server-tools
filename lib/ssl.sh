@@ -232,15 +232,15 @@ setup_ssl_renewal() {
     local script_dir
     script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     local renewal_src="${script_dir}/ssl-renewal.sh"
-    local renewal_dest="/usr/local/bin/ssl-renewal.sh"
-    local cron_file="/etc/cron.d/ssl-renewal"
+    local renewal_dest="${ST_SSL_RENEWAL_DEST:-/usr/local/bin/ssl-renewal.sh}"
+    local cron_file="${ST_CRON_DIR:-/etc/cron.d}/ssl-renewal"
 
     # Install renewal script
     if [[ -f "$renewal_src" ]]; then
-        install -m 755 "$renewal_src" "$renewal_dest"
+        install -m 755 "$renewal_src" "$renewal_dest" || return 1
     else
         # Generate inline if source not available
-        cat >"$renewal_dest" <<'RENEWEOF'
+        cat >"$renewal_dest" <<'RENEWEOF' || return 1
 #!/bin/bash
 set -euo pipefail
 
@@ -263,19 +263,19 @@ fi
 systemctl reload apache2 >> "$LOG" 2>&1 || echo "[$DATE] Apache reload failed" >> "$LOG"
 echo "[$DATE] SSL renewal process finished" >> "$LOG"
 RENEWEOF
-        chmod 755 "$renewal_dest"
+        chmod 755 "$renewal_dest" || return 1
     fi
 
     # Create cron job
-    cat >"$cron_file" <<EOF
+    cat >"$cron_file" <<EOF || return 1
 # SSL Certificate Renewal - daily at 3:30 AM
 30 3 * * * root $renewal_dest
 EOF
-    chmod 644 "$cron_file"
+    chmod 644 "$cron_file" || return 1
 
     # Create log file
-    touch /var/log/ssl-renewal.log
-    chmod 644 /var/log/ssl-renewal.log
+    touch /var/log/ssl-renewal.log || return 1
+    chmod 644 /var/log/ssl-renewal.log || return 1
 
     audit_log "INFO" "SSL renewal configured"
     log_info "SSL renewal configured"
@@ -300,8 +300,9 @@ recreate_all_ssl() {
 
     # Find all domains with certificates and vhosts
     local domains=()
-    if [[ -d "/etc/letsencrypt/live" ]]; then
-        for cert_dir in /etc/letsencrypt/live/*/; do
+    local live_dir="${ST_LETSENCRYPT_LIVE_DIR:-/etc/letsencrypt/live}"
+    if [[ -d "$live_dir" ]]; then
+        for cert_dir in "$live_dir"/*/; do
             if [[ -d "$cert_dir" ]]; then
                 local domain
                 domain=$(basename "$cert_dir")
@@ -350,7 +351,7 @@ recreate_all_ssl() {
         local email="${ST_CERTBOT_EMAIL:-webmaster@${domain}}"
         if certbot --apache -d "$domain" --non-interactive --agree-tos --email "$email" --quiet; then
             echo "  OK: $domain"
-            ((success++))
+            success=$((success + 1))
         else
             echo "  FAILED: $domain"
         fi

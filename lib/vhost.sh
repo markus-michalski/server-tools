@@ -592,9 +592,74 @@ create_vhost() {
     fi
 }
 
+# Remove the site directory (${_WEB_ROOT}/<domain>, which holds the
+# DocumentRoot and logs) of a domain. Deleting site data is destructive and is
+# never implied by --yes: it happens only when remove_files is "true" (the
+# caller's explicit --remove-files opt-in). The guard resolves the path with
+# realpath and deletes it only when it is a real directory that is a direct
+# child of the web root, so a symlinked or relocated domain directory cannot
+# redirect the deletion elsewhere. docroot is optional and only used to warn
+# when the configured DocumentRoot lives outside the removed directory.
+remove_vhost_site_dir() {
+    local domain="$1"
+    local remove_files="$2"
+    local docroot="${3:-}"
+    local site_dir="${_WEB_ROOT}/${domain}"
+
+    if [[ "$remove_files" != "true" ]]; then
+        if [[ -e "$site_dir" || -L "$site_dir" ]]; then
+            log_info "Site files kept: ${site_dir} (use --remove-files to delete them)"
+        fi
+        return 0
+    fi
+
+    if [[ ! -e "$site_dir" && ! -L "$site_dir" ]]; then
+        log_info "No site directory to delete: ${site_dir}"
+        return 0
+    fi
+    if [[ -L "$site_dir" ]]; then
+        log_error "Site directory is a symlink, not deleted: ${site_dir}"
+        return 1
+    fi
+    if [[ ! -d "$site_dir" ]]; then
+        log_error "Site path is not a directory, not deleted: ${site_dir}"
+        return 1
+    fi
+
+    local resolved web_root_resolved
+    resolved=$(realpath "$site_dir" 2>/dev/null) || {
+        log_error "Cannot resolve site directory, not deleted: ${site_dir}"
+        return 1
+    }
+    web_root_resolved=$(realpath "$_WEB_ROOT" 2>/dev/null) || {
+        log_error "Cannot resolve web root: ${_WEB_ROOT}"
+        return 1
+    }
+    if [[ "$(dirname "$resolved")" != "$web_root_resolved" ]]; then
+        log_error "Site directory is not a direct child of ${_WEB_ROOT}, not deleted: ${resolved}"
+        return 1
+    fi
+
+    if [[ -n "$docroot" ]]; then
+        local docroot_resolved
+        docroot_resolved=$(realpath "$docroot" 2>/dev/null || echo "$docroot")
+        if [[ "$docroot_resolved" != "$resolved" && "$docroot_resolved" != "$resolved/"* ]]; then
+            log_warn "DocumentRoot ${docroot} is outside ${resolved} and is NOT removed."
+        fi
+    fi
+
+    if ! rm -rf -- "$resolved"; then
+        log_error "Failed to delete site directory completely: ${resolved} (it may be partly deleted; the archive is in ${ST_BACKUP_DIR} if auto-backup is on)"
+        return 1
+    fi
+    log_info "Site directory deleted: ${resolved}"
+    audit_log "INFO" "Deleted site directory: ${resolved}"
+}
+
 # Delete a virtual host
 delete_vhost() {
     local domain="$1"
+    local remove_files="${2:-false}"
 
     validate_input "$domain" "domain" || return 1
 
@@ -620,14 +685,23 @@ delete_vhost() {
     echo "WARNING: Virtual host will be deleted!"
     echo "  Domain:       $domain"
     echo "  DocumentRoot: $docroot"
-
-    # Backup config before deletion
-    backup_before_delete "$(_ws_dispatch vhost_config_path "$domain")" "vhost_${domain}" || return 1
+    if [[ "$remove_files" == "true" ]]; then
+        echo "  Site files:   ${_WEB_ROOT}/${domain} (will be DELETED)"
+    else
+        echo "  Site files:   ${_WEB_ROOT}/${domain} (kept; pass --remove-files to delete)"
+    fi
 
     confirm "Delete virtual host '$domain'?" || {
         echo "Aborted."
         return 1
     }
+
+    # Back up what is about to be destroyed: the vhost config and, when the
+    # site files are removed too, the site directory
+    backup_before_delete "$(_ws_dispatch vhost_config_path "$domain")" "vhost_${domain}" || return 1
+    if [[ "$remove_files" == "true" ]]; then
+        backup_before_delete "${_WEB_ROOT}/${domain}" "site_${domain}" || return 1
+    fi
 
     # Disable site
     _ws_dispatch disable_site "$domain"
@@ -649,21 +723,19 @@ delete_vhost() {
     # Remove logrotate config
     remove_logrotate "$domain"
 
-    # Optionally remove DocumentRoot
-    if [[ -n "$docroot" ]] && [[ -d "$(dirname "$docroot")" ]]; then
-        if confirm "Also delete DocumentRoot (${_WEB_ROOT}/${domain})?"; then
-            if [[ "${_WEB_ROOT}/${domain}" == "${_WEB_ROOT}/"* ]]; then
-                rm -rf "${_WEB_ROOT:?}/${domain:?}"
-                log_info "DocumentRoot deleted"
-            else
-                log_warn "DocumentRoot outside ${_WEB_ROOT}/ - not deleted for safety"
-            fi
-        fi
-    fi
+    # Remove the site files only on an explicit opt-in (never implied by --yes)
+    # A refused or failed removal does not stop the cleanup below, but the
+    # command ends with a failure so that scripts can tell
+    local site_rc=0
+    remove_vhost_site_dir "$domain" "$remove_files" "$docroot" || site_rc=1
 
     _ws_dispatch reload || log_warn "Webserver reload failed"
 
     audit_log "INFO" "Deleted virtual host: $domain"
+    if [[ $site_rc -ne 0 ]]; then
+        log_error "Virtual host '$domain' was removed, but its site files were not (completely) removed"
+        return 1
+    fi
     log_info "Virtual host '$domain' deleted"
 }
 

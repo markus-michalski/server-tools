@@ -317,3 +317,24 @@ teardown() {
     assert_output --partial "not a domain user"
     assert_not_exists "${HOME_DIR}/.ssh"
 }
+
+# --- delete_domain_user reports a failed userdel (issue #59) ---
+
+@test "delete_domain_user fails and reports no deletion when userdel fails (issue #59)" {
+    export ST_AUTO_CONFIRM=true
+    linux_user_exists() { return 0; }
+    get_user_domain() { echo "example.com"; }
+    resolve_domain_paths() {
+        _USER_HOME="${TEST_TMPDIR}/home"
+        _USER_HTML_DIR="${_USER_HOME}/html"
+        _USER_LOGS_DIR="${_USER_HOME}/logs"
+    }
+    remove_acl_rules() { :; }
+    pkill() { return 1; }
+    pgrep() { return 1; }
+    sleep() { :; }
+    userdel() { return 1; }
+    run delete_domain_user "devuser"
+    assert_failure
+    refute_output --partial "deleted. Domain"
+}

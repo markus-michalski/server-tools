@@ -124,7 +124,7 @@ grant_privileges() {
     escaped_db=$(mysql_escape "$db_name")
     escaped_user=$(mysql_escape "$username")
 
-    mysql_cmd "GRANT ALL PRIVILEGES ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'"
+    mysql_cmd "GRANT ALL PRIVILEGES ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'" || return 1
     mysql_cmd "FLUSH PRIVILEGES"
 }
 
@@ -138,7 +138,7 @@ revoke_privileges() {
     escaped_db=$(mysql_escape "$db_name")
     escaped_user=$(mysql_escape "$username")
 
-    mysql_cmd "REVOKE ALL PRIVILEGES ON \`${escaped_db}\`.* FROM '${escaped_user}'@'${host}'"
+    mysql_cmd "REVOKE ALL PRIVILEGES ON \`${escaped_db}\`.* FROM '${escaped_user}'@'${host}'" || return 1
     mysql_cmd "FLUSH PRIVILEGES"
 }
 
@@ -152,7 +152,7 @@ grant_readonly() {
     escaped_db=$(mysql_escape "$db_name")
     escaped_user=$(mysql_escape "$username")
 
-    mysql_cmd "GRANT SELECT ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'"
+    mysql_cmd "GRANT SELECT ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'" || return 1
     mysql_cmd "FLUSH PRIVILEGES"
 }
 
@@ -166,7 +166,7 @@ grant_readwrite() {
     escaped_db=$(mysql_escape "$db_name")
     escaped_user=$(mysql_escape "$username")
 
-    mysql_cmd "GRANT SELECT, INSERT, UPDATE, DELETE ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'"
+    mysql_cmd "GRANT SELECT, INSERT, UPDATE, DELETE ON \`${escaped_db}\`.* TO '${escaped_user}'@'${host}'" || return 1
     mysql_cmd "FLUSH PRIVILEGES"
 }
 
@@ -297,7 +297,7 @@ drop_user_only() {
     local host="${2:-localhost}"
     local escaped
     escaped=$(mysql_escape "$username")
-    mysql_cmd "DROP USER IF EXISTS '${escaped}'@'${host}'"
+    mysql_cmd "DROP USER IF EXISTS '${escaped}'@'${host}'" || return 1
     mysql_cmd "FLUSH PRIVILEGES"
 }
 
@@ -335,7 +335,10 @@ Password: ${password}
 #   mysql://${username}:${password}@localhost:3306/${db_name}?charset=utf8mb4
 "
 
-    safe_write_file "$credentials_file" "$content" "$ST_CREDENTIAL_FILE_PERMISSIONS"
+    if ! safe_write_file "$credentials_file" "$content" "$ST_CREDENTIAL_FILE_PERMISSIONS"; then
+        log_error "Failed to save credentials: $credentials_file"
+        return 1
+    fi
     log_info "Credentials saved: $credentials_file"
 }
 
@@ -385,7 +388,11 @@ create_database() {
         return 1
     }
     grant_privileges "$db_name" "$username" || return 1
-    save_credentials "$db_name" "$username" "$password"
+    if ! save_credentials "$db_name" "$username" "$password"; then
+        log_error "Database '$db_name' and user '$username' were created, but the credentials could not be saved and the password was not stored. Reset it with: ALTER USER '$username'@'localhost' IDENTIFIED BY '<new password>'"
+        [[ -t 1 ]] && echo "  Password:    $password"
+        return 1
+    fi
 
     audit_log "INFO" "Created database: $db_name with user: $username"
     log_info "Database '$db_name' created successfully"
@@ -419,10 +426,45 @@ create_db_for_user() {
 
     create_db_only "$db_name" || return 1
     grant_privileges "$db_name" "$username" || return 1
-    save_credentials "$db_name" "$username" "(existing user - no password stored)"
+    if ! save_credentials "$db_name" "$username" "(existing user - no password stored)"; then
+        log_error "Database '$db_name' was created and granted to '$username', but the credentials file could not be saved"
+        return 1
+    fi
 
     audit_log "INFO" "Created database: $db_name for existing user: $username"
     log_info "Database '$db_name' granted to user '$username'"
+}
+
+# Back up what deleting a database destroys: its content (a dump) and its
+# credential file. Called after the deletion was confirmed. Returns 0 to
+# proceed, 1 to abort.
+backup_database_before_delete() {
+    local db_name="$1"
+
+    [[ "$ST_AUTO_BACKUP" != "true" ]] && return 0
+
+    local complete=true
+    local credentials_file="${ST_CREDENTIAL_DIR}/${db_name}.txt"
+
+    log_info "Auto-backup enabled, creating backup..."
+    if [[ -e "$credentials_file" ]] && ! create_backup "$credentials_file" "db_${db_name}"; then
+        complete=false
+    fi
+
+    log_info "Dumping database '$db_name' before deletion..."
+    local dump_file
+    if dump_file=$(dump_database "$db_name"); then
+        log_info "Database dump saved: $dump_file"
+    else
+        log_warn "Database dump failed."
+        complete=false
+    fi
+
+    [[ "$complete" == "true" ]] && return 0
+
+    # One question for both parts of the backup
+    log_warn "The backup of database '$db_name' is incomplete."
+    confirm_continue_without_backup
 }
 
 # Delete a database but keep the user account
@@ -444,13 +486,12 @@ delete_database_keep_user() {
         echo "User '$username' will NOT be deleted (only privileges revoked)"
     fi
 
-    # Backup credentials before deletion
-    backup_before_delete "${ST_CREDENTIAL_DIR}/${db_name}.txt" "db_${db_name}" || return 1
-
     confirm "Delete database '$db_name'?" || {
         echo "Aborted."
         return 1
     }
+
+    backup_database_before_delete "$db_name" || return 1
 
     log_info "Deleting database '$db_name'..."
 
@@ -560,13 +601,12 @@ delete_database() {
     echo "WARNING: This will permanently delete database '$db_name'"
     [[ -n "$username" ]] && [[ "$drop_user" == "true" ]] && echo "WARNING: User '$username' will also be dropped"
 
-    # Backup credentials before deletion
-    backup_before_delete "${ST_CREDENTIAL_DIR}/${db_name}.txt" "db_${db_name}" || return 1
-
     confirm "Delete database '$db_name'?" || {
         echo "Aborted."
         return 1
     }
+
+    backup_database_before_delete "$db_name" || return 1
 
     log_info "Deleting database '$db_name'..."
     drop_db_only "$db_name" || return 1
@@ -680,18 +720,18 @@ backup_all_databases() {
         # Validate db name from SHOW DATABASES output before using in file paths
         if ! validate_input "$db" "database"; then
             log_warn "Skipping invalid database name: $db"
-            ((failed++))
+            failed=$((failed + 1))
             continue
         fi
         log_info "Backing up '$db'..."
         local dump_file
         dump_file=$(dump_database "$db") || {
             log_error "Failed to backup '$db'"
-            ((failed++))
+            failed=$((failed + 1))
             continue
         }
         log_info "  -> $dump_file"
-        ((count++))
+        count=$((count + 1))
     done
 
     audit_log "INFO" "Bulk database backup: $count succeeded, $failed failed"

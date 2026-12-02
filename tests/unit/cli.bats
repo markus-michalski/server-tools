@@ -236,7 +236,7 @@ teardown() {
     assert_output --partial "Usage: server-tools cron add"
 }
 
-@test "cli_cron remove fails without --pattern" {
+@test "cli_cron remove fails without --name" {
     run cli_cron remove
     assert_failure
     assert_output --partial "Usage: server-tools cron remove"
@@ -576,4 +576,68 @@ teardown() {
     run cli_logs --help
     assert_success
     assert_output --partial "webserver-errors"
+}
+
+# --- CLI wiring of the options added for #34, #35 and #58 ---
+
+@test "cli_vhost delete keeps the site files by default (issue #34)" {
+    delete_vhost() { echo "delete domain=$1 remove_files=$2"; }
+    run cli_vhost delete --domain example.com
+    assert_success
+    assert_output "delete domain=example.com remove_files=false"
+}
+
+@test "cli_vhost delete --remove-files passes the explicit opt-in (issue #34)" {
+    delete_vhost() { echo "delete domain=$1 remove_files=$2"; }
+    run cli_vhost delete --domain example.com --remove-files
+    assert_success
+    assert_output "delete domain=example.com remove_files=true"
+}
+
+@test "--yes does not imply --remove-files (issue #34)" {
+    export ST_AUTO_CONFIRM=true
+    delete_vhost() { echo "delete domain=$1 remove_files=$2"; }
+    run cli_vhost delete --domain example.com
+    assert_output "delete domain=example.com remove_files=false"
+}
+
+@test "cli_cron remove passes --name as the job name (issue #35)" {
+    remove_cron() { echo "remove name=$1"; }
+    run cli_cron remove --name nightly
+    assert_success
+    assert_output "remove name=nightly"
+}
+
+@test "cli_cron remove still accepts --pattern as the job name and warns (issue #35)" {
+    remove_cron() { echo "remove name=$1"; }
+    run cli_cron remove --pattern nightly
+    assert_success
+    assert_output --partial "remove name=nightly"
+    assert_output --partial "deprecated"
+}
+
+@test "vhost help documents --remove-files and cron help documents --name (issues #34, #35)" {
+    run cli_vhost --help
+    assert_output --partial "--remove-files"
+    run cli_cron --help
+    assert_output --partial "--name <job-name>"
+}
+
+# bin/server-tools needs root, so its global flag loop is cut out of the script
+# and run on its own
+@test "the global --allow-no-backup flag sets ST_ALLOW_NO_BACKUP (issue #58)" {
+    local parse
+    parse=$(sed -n '/^args=()/,/^set -- /p' "${PROJECT_ROOT}/bin/server-tools")
+    [[ -n "$parse" ]]
+    run bash -c 'code=$1; unset ST_ALLOW_NO_BACKUP ST_AUTO_CONFIRM; set -- --allow-no-backup --yes cron list; eval "$code"; echo "$ST_ALLOW_NO_BACKUP $ST_AUTO_CONFIRM $*"' _ "$parse"
+    assert_success
+    assert_output "true true cron list"
+}
+
+@test "ST_ALLOW_NO_BACKUP stays unset without the --allow-no-backup flag (issue #58)" {
+    local parse
+    parse=$(sed -n '/^args=()/,/^set -- /p' "${PROJECT_ROOT}/bin/server-tools")
+    run bash -c 'code=$1; unset ST_ALLOW_NO_BACKUP; set -- --yes cron list; eval "$code"; echo "[${ST_ALLOW_NO_BACKUP:-unset}] $*"' _ "$parse"
+    assert_success
+    assert_output "[unset] cron list"
 }

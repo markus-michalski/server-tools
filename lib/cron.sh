@@ -10,10 +10,22 @@ _CRON_SOURCED=1
 source "${BASH_SOURCE%/*}/core.sh"
 source "${BASH_SOURCE%/*}/config.sh"
 source "${BASH_SOURCE%/*}/security.sh"
+source "${BASH_SOURCE%/*}/backup.sh"
 
 # =============================================================================
 # BUILDING BLOCKS
 # =============================================================================
+
+# Directory holding system cron jobs (overridable for tests)
+cron_dir() {
+    echo "${ST_CRON_DIR:-/etc/cron.d}"
+}
+
+# Marker line written by generate_cron_content; only files carrying it are
+# managed by server-tools
+cron_is_managed() {
+    grep -q '^# Cron Job - Created .* by server-tools$' "$1" 2>/dev/null
+}
 
 # Generate a sanitized cron file name from a label
 cron_file_name() {
@@ -26,7 +38,7 @@ cron_file_name() {
 cron_exists() {
     local name="$1"
     local file
-    file="/etc/cron.d/$(cron_file_name "$name")"
+    file="$(cron_dir)/$(cron_file_name "$name")"
     [[ -f "$file" ]]
 }
 
@@ -80,7 +92,8 @@ add_cron() {
 
     local safe_name
     safe_name=$(cron_file_name "$name")
-    local cron_file="/etc/cron.d/${safe_name}"
+    local cron_file
+    cron_file="$(cron_dir)/${safe_name}"
 
     # Check for existing cron with same name
     if [[ -f "$cron_file" ]]; then
@@ -92,7 +105,10 @@ add_cron() {
 
     local content
     content=$(generate_cron_content "$schedule" "$command")
-    safe_write_file "$cron_file" "$content" 644
+    if ! safe_write_file "$cron_file" "$content" 644; then
+        log_error "Failed to write cron job: $cron_file"
+        return 1
+    fi
 
     audit_log "INFO" "Created cron job: $safe_name ($schedule)"
     log_info "Cron job created: $cron_file"
@@ -100,55 +116,72 @@ add_cron() {
     echo "  Command:  $command"
 }
 
-# Remove a cron job by searching for a pattern
+# Remove a cron job created by server-tools, addressed by its name (the same
+# name `cron add` takes). Exactly one file is affected; files without the
+# server-tools marker (system or package cron jobs) are never touched.
 remove_cron() {
-    local pattern="$1"
+    local name="$1"
 
-    if [[ -z "$pattern" ]]; then
-        log_error "Search pattern is required"
+    if [[ -z "$name" ]]; then
+        log_error "Cron job name is required"
         return 1
     fi
 
-    if [[ ! -d "/etc/cron.d" ]]; then
+    local dir
+    dir=$(cron_dir)
+    if [[ ! -d "$dir" ]]; then
         log_error "No cron directory found"
         return 1
     fi
 
-    local found=0
-
-    for file in /etc/cron.d/*; do
-        if [[ -f "$file" ]] && grep -qF "$pattern" "$file" 2>/dev/null; then
-            echo "Found: $file"
-            cat "$file"
-            echo ""
-            confirm "Delete this cron job?" || continue
-            rm -f "$file"
-            audit_log "INFO" "Deleted cron job: $(basename "$file")"
-            log_info "Cron job deleted: $file"
-            found=1
-        fi
-    done
-
-    if [[ $found -eq 0 ]]; then
-        log_warn "No cron jobs matching '$pattern' found"
+    local file
+    file="${dir}/$(cron_file_name "$name")"
+    if [[ -L "$file" ]]; then
+        log_error "Cron job '$(basename "$file")' is a symlink, not removing it"
         return 1
     fi
+    if [[ ! -f "$file" ]]; then
+        log_warn "No cron job named '$name' found"
+        return 1
+    fi
+
+    if ! cron_is_managed "$file"; then
+        log_error "Cron job '$(basename "$file")' is not managed by server-tools, not removing it"
+        return 1
+    fi
+
+    echo "Found: $file"
+    cat "$file"
+    echo ""
+    confirm "Delete this cron job?" || {
+        echo "Aborted."
+        return 1
+    }
+
+    # Backup after confirmation; a failed backup aborts the removal
+    backup_before_delete "$file" "cron_$(basename "$file")" || return 1
+
+    rm -f "$file"
+    audit_log "INFO" "Deleted cron job: $(basename "$file")"
+    log_info "Cron job deleted: $file"
 }
 
 # List all system cron jobs
 list_crons() {
     print_header "Cron Jobs"
 
-    echo "System cron jobs (/etc/cron.d):"
+    local dir
+    dir=$(cron_dir)
+    echo "System cron jobs (${dir}):"
     local count=0
 
-    if [[ -d "/etc/cron.d" ]]; then
-        for file in /etc/cron.d/*; do
+    if [[ -d "$dir" ]]; then
+        for file in "$dir"/*; do
             if [[ -f "$file" ]]; then
                 echo "  $(basename "$file"):"
                 sed 's/^/    /' "$file"
                 echo ""
-                ((count++))
+                count=$((count + 1))
             fi
         done
     fi

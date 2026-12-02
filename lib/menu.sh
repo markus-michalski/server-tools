@@ -275,11 +275,14 @@ vhost_menu() {
                 press_enter
                 ;;
             3)
-                local domain
+                local domain rm_choice
                 list_vhosts || true
                 echo ""
                 read -r -p "Domain to delete: " domain
-                delete_vhost "$domain" || true
+                local remove_files="false"
+                read -r -p "Also delete the site files in ${_WEB_ROOT}/${domain}? (y/N): " rm_choice
+                [[ "$rm_choice" =~ ^[yY] ]] && remove_files="true"
+                delete_vhost "$domain" "$remove_files" || true
                 press_enter
                 ;;
             4)
@@ -450,11 +453,11 @@ cron_menu() {
                 press_enter
                 ;;
             2)
-                local pattern
+                local cron_name
                 list_crons || true
                 echo ""
-                read -r -p "Search pattern to find job: " pattern
-                remove_cron "$pattern" || true
+                read -r -p "Name of the job to remove: " cron_name
+                remove_cron "$cron_name" || true
                 press_enter
                 ;;
             3)

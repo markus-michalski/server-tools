@@ -339,6 +339,38 @@ teardown() {
     assert_success
 }
 
+@test "validate_input rejects URL with a space in the path (#46)" {
+    run validate_input "http://a.example/x y" "url"
+    assert_failure
+    assert_output --partial "Invalid URL"
+}
+
+@test "validate_input rejects URL with an embedded newline (#46)" {
+    run validate_input $'http://a.example/x\nRewriteRule .* /evil' "url"
+    assert_failure
+    assert_output --partial "Invalid URL"
+}
+
+@test "validate_input rejects URL with a carriage return or tab (#46)" {
+    run validate_input $'http://a.example/x\r' "url"
+    assert_failure
+    run validate_input $'http://a.example/x\ty' "url"
+    assert_failure
+}
+
+@test "validate_input rejects URL with config metacharacters (#46)" {
+    local bad
+    for bad in 'http://a.example/x"y' "http://a.example/x'y" 'http://a.example/x`y' 'http://a.example/x;y' 'http://a.example/x{y}' 'http://a.example/x\y' 'http://a.example/$x'; do
+        run validate_input "$bad" "url"
+        assert_failure
+    done
+}
+
+@test "validate_input still accepts URL with query and fragment (#46)" {
+    run validate_input "https://a.example/p/a-th_1.2~x?a=1&b=2#frag" "url"
+    assert_success
+}
+
 @test "validate_input rejects ftp URL" {
     run validate_input "ftp://example.com" "url"
     assert_failure

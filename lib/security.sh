@@ -121,8 +121,11 @@ validate_input() {
             done
             ;;
         url)
-            # Basic URL validation for redirects and proxy backends
-            if [[ ! "$input" =~ ^https?://[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?(/.*)?$ ]]; then
+            # URL validation for redirects and proxy backends. The value is written
+            # into webserver configs, so the path may not contain whitespace,
+            # control characters (incl. newlines), quotes, backticks, backslashes,
+            # semicolons, braces or '$'.
+            if [[ ! "$input" =~ ^https?://[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?(/[^[:space:][:cntrl:]\"\'\`\;\{\}\\\$]*)?$ ]]; then
                 log_error "Invalid URL: $input"
                 return 1
             fi

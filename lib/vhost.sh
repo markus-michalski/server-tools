@@ -467,6 +467,20 @@ harden_all_domains() {
 # HIGH-LEVEL OPERATIONS
 # =============================================================================
 
+# Normalise a --preserve-host value to the "true"/"false" the generators expect.
+# Accepts on|true|1 and off|false|0 in any case; prints the result.
+normalize_preserve_host() {
+    local value="${1:-}"
+    case "${value,,}" in
+        on | true | 1) echo "true" ;;
+        off | false | 0) echo "false" ;;
+        *)
+            log_error "Invalid --preserve-host value '${value}' (use on or off)"
+            return 1
+            ;;
+    esac
+}
+
 # Create a complete virtual host (PHP-FPM or Reverse Proxy)
 create_vhost() {
     local domain="$1"
@@ -498,6 +512,7 @@ create_vhost() {
             return 1
         fi
         validate_input "$backend_url" "url" || return 1
+        preserve_host=$(normalize_preserve_host "$preserve_host") || return 1
     else
         validate_input "$php_version" "php_version" || return 1
 

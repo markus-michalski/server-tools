@@ -444,6 +444,83 @@ create_proxy_vhost() {
     assert_not_exists "${TEST_TMPDIR}/webserver.log"
 }
 
+# --- --preserve-host values (#37) ---
+
+# Captures the vhost config that create_vhost writes (not the logrotate file)
+capture_vhost_config() {
+    safe_write_file() {
+        [[ "$1" == "${_LOGROTATE_DIR}/"* ]] && return 0
+        printf '%s\n' "$2" >"${TEST_TMPDIR}/vhost.conf"
+    }
+}
+
+@test "normalize_preserve_host maps on/true/1 to true and off/false/0 to false (#37)" {
+    local v
+    for v in on ON true True 1; do
+        run normalize_preserve_host "$v"
+        assert_success
+        assert_output "true"
+    done
+    for v in off OFF false False 0; do
+        run normalize_preserve_host "$v"
+        assert_success
+        assert_output "false"
+    done
+}
+
+@test "normalize_preserve_host rejects unknown values (#37)" {
+    run normalize_preserve_host "maybe"
+    assert_failure
+    assert_output --partial "Invalid --preserve-host"
+    run normalize_preserve_host ""
+    assert_failure
+}
+
+@test "create_vhost proxy mode honours --preserve-host off on Apache (#37)" {
+    setup_web_root
+    stub_webserver
+    capture_vhost_config
+    ST_WEBSERVER=apache
+    run create_vhost "app.example.com" "" "" "" "false" "proxy" "http://localhost:3000" "false" "off" "true"
+    assert_success
+    assert_file_contains "${TEST_TMPDIR}/vhost.conf" "ProxyPreserveHost Off"
+}
+
+@test "create_vhost proxy mode keeps ProxyPreserveHost On for --preserve-host on (#37)" {
+    setup_web_root
+    stub_webserver
+    capture_vhost_config
+    ST_WEBSERVER=apache
+    run create_vhost "app.example.com" "" "" "" "false" "proxy" "http://localhost:3000" "false" "on" "true"
+    assert_success
+    assert_file_contains "${TEST_TMPDIR}/vhost.conf" "ProxyPreserveHost On"
+}
+
+@test "create_vhost proxy mode honours --preserve-host off on nginx (#37)" {
+    setup_web_root
+    stub_webserver
+    nginx_enable_site() { :; }
+    nginx_enable_modules_proxy() { :; }
+    nginx_reload() { :; }
+    capture_vhost_config
+    ST_WEBSERVER=nginx
+    run create_vhost "app.example.com" "" "" "" "false" "proxy" "http://localhost:3000" "false" "off" "true"
+    assert_success
+    run grep -c "proxy_set_header Host" "${TEST_TMPDIR}/vhost.conf"
+    assert_output "0"
+}
+
+@test "create_vhost proxy mode rejects an unknown --preserve-host value before writing anything (#37)" {
+    setup_web_root
+    stub_webserver
+    capture_vhost_config
+    run create_vhost "app.example.com" "" "" "" "false" "proxy" "http://localhost:3000" "false" "maybe" "true"
+    assert_failure
+    assert_output --partial "Invalid --preserve-host"
+    assert_not_exists "${TEST_TMPDIR}/vhost.conf"
+    assert_not_exists "${TEST_TMPDIR}/webserver.log"
+}
+
 @test "check_log_entries rejects a file with more than one name" {
     setup_web_root
     mkdir -p "${_WEB_ROOT}/example.com/logs"

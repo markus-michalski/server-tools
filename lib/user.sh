@@ -114,11 +114,18 @@ apply_acl_rules() {
     # sit outside this tree; a recursive chown would hand that inode over as
     # well. Refuse rather than change the ownership of something that is also
     # linked elsewhere. Only html/ is chowned below, so only html/ is checked.
+    # Every multiply linked file is refused, also one whose names all lie inside
+    # html/: telling those apart from links to the outside is not worth the
+    # complexity. A scan that fails counts as "cannot prove it is safe".
     local linked
-    linked=$(find "$html_dir" -type f -links +1 -print 2>/dev/null) || true
+    if ! linked=$(find "$html_dir" -type f -links +1 -print 2>/dev/null); then
+        log_error "Could not scan $html_dir for files with more than one hard link"
+        return 1
+    fi
     if [[ -n "$linked" ]]; then
         log_error "Refusing to change ownership: files with more than one hard link under $html_dir:"
         log_error "$linked"
+        log_error "Replace each of them by a copy (also links that stay inside html/), then run this again."
         return 1
     fi
 

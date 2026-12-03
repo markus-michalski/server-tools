@@ -190,9 +190,22 @@ main() {
     test_domain_user
     test_logrotate
 
-    step "delete the domain user"
+    step "delete the domain user: only the user's files go back to www-data"
+    local html="/var/www/${NEW}/html"
+    # shellcheck disable=SC2016 # $1 expands in the inner shell
+    runuser -u "$DEV" -- sh -c 'echo mine >"$1"' sh "${html}/owned-by-user.txt"
+    echo foreign >"${html}/owned-by-root.txt"
+    chown root:root "${html}/owned-by-root.txt"
+    assert_owner "${html}/owned-by-user.txt" "$DEV"
+    # The name stops resolving once the account is gone, so keep the UID
+    local dev_uid
+    dev_uid=$(id -u "$DEV")
     "$ST" --yes user delete --username "$DEV"
     [[ ! -e "/var/www/${NEW}/.ssh" ]] || fail ".ssh was not removed"
+    assert_owner "${html}/owned-by-user.txt" www-data
+    assert_owner "${html}/owned-by-root.txt" root
+    [[ -z "$(find "$html" -uid "$dev_uid" -print -quit)" ]] \
+        || fail "a file under ${html} is still owned by UID ${dev_uid}"
 
     echo
     echo "All integration checks passed"

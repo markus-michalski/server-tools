@@ -58,6 +58,17 @@ teardown() {
     assert_failure
 }
 
+@test "validate_input accepts the shortest valid domain, two labels (#65)" {
+    run validate_input "example.com" "domain"
+    assert_success
+}
+
+@test "validate_input tells why a single-label domain is refused (#65)" {
+    run validate_input "localhost" "domain"
+    assert_failure
+    assert_output --partial "at least two labels"
+}
+
 @test "validate_input still accepts a multi-level domain (#65)" {
     run validate_input "a.b.example.com" "domain"
     assert_success

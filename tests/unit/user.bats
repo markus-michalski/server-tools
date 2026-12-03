@@ -532,6 +532,42 @@ _delete_mocks() {
     assert_output "1"
 }
 
+@test "apply_acl_rules ignores a hard-linked file under logs/, which it does not chown (#65)" {
+    _acl_dirs
+    echo content >"${HOME_DIR}/logs/a.log"
+    ln "${HOME_DIR}/logs/a.log" "${HOME_DIR}/logs/b.log"
+    [[ "$(stat -c '%h' "${HOME_DIR}/logs/a.log")" -gt 1 ]] || skip "filesystem has no hard link support"
+    chown() { echo "chown $*" >>"${TEST_TMPDIR}/calls"; }
+    setfacl() { echo "setfacl $*" >>"${TEST_TMPDIR}/calls"; }
+    run apply_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_success
+}
+
+@test "apply_acl_rules refuses a hard link that stays inside html/ and says what to do (#65)" {
+    _acl_dirs
+    mkdir -p "${HOME_DIR}/html/sub"
+    echo content >"${HOME_DIR}/html/a"
+    ln "${HOME_DIR}/html/a" "${HOME_DIR}/html/sub/b"
+    [[ "$(stat -c '%h' "${HOME_DIR}/html/a")" -gt 1 ]] || skip "filesystem has no hard link support"
+    chown() { echo "chown $*" >>"${TEST_TMPDIR}/calls"; }
+    setfacl() { echo "setfacl $*" >>"${TEST_TMPDIR}/calls"; }
+    run apply_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_failure
+    assert_output --partial "Replace each of them by a copy"
+    [[ ! -e "${TEST_TMPDIR}/calls" ]]
+}
+
+@test "apply_acl_rules refuses when the scan for hard links fails (#65)" {
+    _acl_dirs
+    find() { return 1; }
+    chown() { echo "chown $*" >>"${TEST_TMPDIR}/calls"; }
+    setfacl() { echo "setfacl $*" >>"${TEST_TMPDIR}/calls"; }
+    run apply_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_failure
+    assert_output --partial "Could not scan"
+    [[ ! -e "${TEST_TMPDIR}/calls" ]]
+}
+
 @test "remove_acl_rules restores only the departing user's files (chown --from, #65)" {
     _acl_dirs
     chown() { echo "chown $*" >>"${TEST_TMPDIR}/calls"; }

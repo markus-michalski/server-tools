@@ -88,12 +88,21 @@ install_tools() {
 
     print_header "Server Tools Installation"
 
-    # Refuse a config directory that is a symlink: the config is written with
-    # mode 600 and would otherwise land in whatever the link points at. The
-    # parent is root-only (/etc), so this is defence in depth.
-    if [[ -L "$config_dir" ]]; then
-        die "config directory is a symlink, refusing: $config_dir"
-    fi
+    # Refuse a symlink in place of a directory this tool owns: the config,
+    # the database credentials and the backups would otherwise be written into
+    # whatever the link points at. The parents are root-only (/etc, /root), so
+    # this is defence in depth. Only the last path component is checked. The
+    # directory of the audit log is not: by default it is /var/log, which a
+    # system may legitimately link elsewhere.
+    local owned_dir
+    for owned_dir in "$config_dir" "$ST_CREDENTIAL_DIR" "$ST_BACKUP_DIR"; do
+        if [[ -L "$owned_dir" ]]; then
+            if [[ "$owned_dir" == "$config_dir" ]]; then
+                die "config directory is a symlink, refusing: $owned_dir"
+            fi
+            die "directory is a symlink, refusing: $owned_dir"
+        fi
+    done
 
     # Create config directory
     if [[ ! -d "$config_dir" ]]; then

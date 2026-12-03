@@ -24,7 +24,7 @@ validate_input() {
             # directory under /var/www, where a single label could collide with
             # the webserver's own defaults.
             if [[ ! "$input" =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$ ]]; then
-                log_error "Invalid domain name: $input"
+                log_error "Invalid domain name: $input (a domain needs at least two labels, e.g. example.com)"
                 return 1
             fi
             ;;

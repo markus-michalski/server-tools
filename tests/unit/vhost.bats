@@ -521,6 +521,103 @@ capture_vhost_config() {
     assert_not_exists "${TEST_TMPDIR}/webserver.log"
 }
 
+# --- SSL vhost file next to <domain>.conf (#38) ---
+
+# Writes <domain>.conf and the certbot-generated <domain>-le-ssl.conf
+write_apache_pair() {
+    local domain="$1" version="${2:-8.1}"
+    local sock="proxy:unix:/run/php/php${version}-fpm.sock|fcgi://localhost"
+    {
+        echo "<VirtualHost *:80>"
+        echo "    ServerName ${domain}"
+        echo "    SetHandler \"${sock}\""
+        echo "</VirtualHost>"
+    } >"${ST_APACHE_SITES_AVAILABLE}/${domain}.conf"
+    {
+        echo "<VirtualHost *:443>"
+        echo "    ServerName ${domain}"
+        echo "    SetHandler \"${sock}\""
+        echo "</VirtualHost>"
+    } >"${ST_APACHE_SITES_AVAILABLE}/${domain}-le-ssl.conf"
+}
+
+stub_apache_reload_ok() {
+    php_fpm_available() { return 0; }
+    apache_rewrite_module_ensure() { :; }
+    apache_reload() { return 0; }
+}
+
+@test "change_php_version updates the certbot SSL vhost too (#38)" {
+    setup_web_root
+    stub_apache_reload_ok
+    write_apache_pair "example.com" 8.1
+    run change_php_version "example.com" "8.3"
+    assert_success
+    assert_file_contains "${ST_APACHE_SITES_AVAILABLE}/example.com.conf" "php8.3-fpm.sock"
+    assert_file_contains "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf" "php8.3-fpm.sock"
+}
+
+@test "change_php_version restores both vhost files when the reload fails (#38)" {
+    setup_web_root
+    stub_apache_reload_ok
+    apache_reload() { return 1; }
+    write_apache_pair "example.com" 8.1
+    run change_php_version "example.com" "8.3"
+    assert_failure
+    assert_file_contains "${ST_APACHE_SITES_AVAILABLE}/example.com.conf" "php8.1-fpm.sock"
+    assert_file_contains "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf" "php8.1-fpm.sock"
+}
+
+@test "change_php_version still works when no SSL vhost exists (#38)" {
+    setup_web_root
+    stub_apache_reload_ok
+    write_apache_pair "example.com" 8.1
+    rm "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    run change_php_version "example.com" "8.3"
+    assert_success
+    assert_file_contains "${ST_APACHE_SITES_AVAILABLE}/example.com.conf" "php8.3-fpm.sock"
+    assert_not_exists "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+}
+
+@test "change_php_version ignores a stray -le-ssl.conf under nginx (#38)" {
+    setup_web_root
+    ST_WEBSERVER=nginx
+    export ST_NGINX_SITES_AVAILABLE="${TEST_TMPDIR}/nginx-sites"
+    mkdir -p "$ST_NGINX_SITES_AVAILABLE"
+    printf 'server {\n    fastcgi_pass unix:/run/php/php8.1-fpm.sock;\n}\n' >"${ST_NGINX_SITES_AVAILABLE}/example.com"
+    echo "php8.1-fpm.sock" >"${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    php_fpm_available() { return 0; }
+    nginx_reload() { return 0; }
+    run change_php_version "example.com" "8.3"
+    assert_success
+    assert_file_contains "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf" "php8.1-fpm.sock"
+}
+
+@test "add_www_redirect adds the redirect to the SSL vhost with an https target (#38)" {
+    setup_web_root
+    stub_apache_reload_ok
+    write_apache_pair "example.com"
+    run add_www_redirect "example.com" "to_www"
+    assert_success
+    assert_file_contains "${ST_APACHE_SITES_AVAILABLE}/example.com.conf" "http://www.example.com"
+    assert_file_contains "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf" "https://www.example.com"
+    run grep -c "http://www" "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    assert_output "0"
+}
+
+@test "add_www_redirect restores both vhost files when the reload fails (#38)" {
+    setup_web_root
+    stub_apache_reload_ok
+    apache_reload() { return 1; }
+    write_apache_pair "example.com"
+    run add_www_redirect "example.com" "to_www"
+    assert_failure
+    run grep -c "Redirect non-www" "${ST_APACHE_SITES_AVAILABLE}/example.com.conf"
+    assert_output "0"
+    run grep -c "Redirect non-www" "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    assert_output "0"
+}
+
 @test "check_log_entries rejects a file with more than one name" {
     setup_web_root
     mkdir -p "${_WEB_ROOT}/example.com/logs"

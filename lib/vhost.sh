@@ -876,6 +876,17 @@ audit_all_vhosts() {
     return "$drift_found"
 }
 
+# Print the certbot-generated SSL vhost file of a domain (Apache only: certbot
+# --apache moves the *:443 vhost into "<domain>-le-ssl.conf"). Fails when the
+# backend is not Apache or the file does not exist.
+vhost_ssl_config_path() {
+    local domain="$1"
+    [[ "${ST_WEBSERVER:-apache}" == "apache" ]] || return 1
+    local ssl_config="${ST_APACHE_SITES_AVAILABLE}/${domain}-le-ssl.conf"
+    [[ -f "$ssl_config" ]] || return 1
+    echo "$ssl_config"
+}
+
 # Change PHP version for an existing vhost
 change_php_version() {
     local domain="$1"
@@ -898,6 +909,10 @@ change_php_version() {
 
     log_info "Changing PHP version for '$domain' to $php_version..."
 
+    # certbot keeps the HTTPS vhost in a second file; it needs the same change
+    local ssl_config="" ssl_backup=""
+    ssl_config=$(vhost_ssl_config_path "$domain") || ssl_config=""
+
     # Backup to temp dir (not in webserver config dir to avoid stale .backup files)
     local config_backup
     config_backup=$(mktemp "/tmp/vhost-backup-XXXXXX")
@@ -906,12 +921,22 @@ change_php_version() {
         rm -f "$config_backup"
         return 1
     fi
+    if [[ -n "$ssl_config" ]]; then
+        ssl_backup=$(mktemp "/tmp/vhost-backup-XXXXXX")
+        if ! cp "$ssl_config" "$ssl_backup"; then
+            log_error "Failed to backup configuration"
+            rm -f "$config_backup" "$ssl_backup"
+            return 1
+        fi
+    fi
 
-    # Replace PHP version in config
-    if ! _ws_dispatch change_php_version_in_config "$config" "$php_version"; then
+    # Replace PHP version in config (and in the SSL vhost when there is one)
+    if ! _ws_dispatch change_php_version_in_config "$config" "$php_version" \
+        || { [[ -n "$ssl_config" ]] && ! _ws_dispatch change_php_version_in_config "$ssl_config" "$php_version"; }; then
         log_error "Failed to update configuration"
         cp "$config_backup" "$config"
-        rm -f "$config_backup"
+        [[ -z "$ssl_config" ]] || cp "$ssl_backup" "$ssl_config"
+        rm -f "$config_backup" "$ssl_backup"
         return 1
     fi
 
@@ -919,12 +944,13 @@ change_php_version() {
     if ! _ws_dispatch reload; then
         log_error "Webserver reload failed - rolling back..."
         cp "$config_backup" "$config"
-        rm -f "$config_backup"
+        [[ -z "$ssl_config" ]] || cp "$ssl_backup" "$ssl_config"
+        rm -f "$config_backup" "$ssl_backup"
         _ws_dispatch reload || true
         return 1
     fi
 
-    rm -f "$config_backup"
+    rm -f "$config_backup" "$ssl_backup"
     audit_log "INFO" "Changed PHP version for $domain to $php_version"
     log_info "PHP version for '$domain' changed to $php_version"
 }
@@ -1051,6 +1077,18 @@ add_www_redirect() {
         return 1
     }
 
+    # certbot keeps the HTTPS vhost in a second file; without the redirect there
+    # https://<domain> would keep serving the non-canonical host
+    local ssl_config="" ssl_backup=""
+    ssl_config=$(vhost_ssl_config_path "$domain") || ssl_config=""
+    if [[ -n "$ssl_config" ]]; then
+        ssl_backup=$(mktemp "/tmp/vhost-backup-XXXXXX")
+        cp "$ssl_config" "$ssl_backup" || {
+            rm -f "$config_backup" "$ssl_backup"
+            return 1
+        }
+    fi
+
     local snippet
     snippet=$(_ws_dispatch generate_www_redirect_snippet "$domain" "$direction")
 
@@ -1064,19 +1102,31 @@ add_www_redirect() {
         apache_insert_before_close "$config_file" "$snippet"
     fi || {
         log_error "Failed to insert www redirect into $config_file"
-        rm -f "$config_backup"
+        rm -f "$config_backup" "$ssl_backup"
         return 1
     }
+
+    if [[ -n "$ssl_config" ]]; then
+        local ssl_snippet
+        ssl_snippet=$(apache_generate_www_redirect_snippet "$domain" "$direction" "https")
+        apache_insert_before_close "$ssl_config" "$ssl_snippet" || {
+            log_error "Failed to insert www redirect into $ssl_config"
+            cp "$config_backup" "$config_file"
+            rm -f "$config_backup" "$ssl_backup"
+            return 1
+        }
+    fi
 
     _ws_dispatch reload || {
         log_warn "Webserver reload failed, restoring backup..."
         cp "$config_backup" "$config_file"
-        rm -f "$config_backup"
+        [[ -z "$ssl_config" ]] || cp "$ssl_backup" "$ssl_config"
+        rm -f "$config_backup" "$ssl_backup"
         _ws_dispatch reload
         return 1
     }
 
-    rm -f "$config_backup"
+    rm -f "$config_backup" "$ssl_backup"
     audit_log "INFO" "Added www redirect for $domain ($direction)"
     log_info "WWW redirect added for $domain"
 }

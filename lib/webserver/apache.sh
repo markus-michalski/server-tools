@@ -164,20 +164,23 @@ REDIRECTEOF
 apache_generate_www_redirect_snippet() {
     local domain="$1"
     local direction="${2:-to_www}"
+    # Scheme of the redirect target: http for the port 80 vhost, https for the
+    # certbot SSL vhost (a redirect there must not downgrade to http)
+    local scheme="${3:-http}"
 
     if [[ "$direction" == "to_www" ]]; then
         cat <<WWWEOF
     # Redirect non-www to www
     RewriteEngine On
     RewriteCond %{HTTP_HOST} ^${domain}\$ [NC]
-    RewriteRule ^(.*)\$ http://www.${domain}\$1 [R=301,L]
+    RewriteRule ^(.*)\$ ${scheme}://www.${domain}\$1 [R=301,L]
 WWWEOF
     else
         cat <<WWWEOF
     # Redirect www to non-www
     RewriteEngine On
     RewriteCond %{HTTP_HOST} ^www\.${domain}\$ [NC]
-    RewriteRule ^(.*)\$ http://${domain}\$1 [R=301,L]
+    RewriteRule ^(.*)\$ ${scheme}://${domain}\$1 [R=301,L]
 WWWEOF
     fi
 }

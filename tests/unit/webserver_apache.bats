@@ -302,12 +302,6 @@ teardown() {
     assert_output --partial "RedirectMatch 301 ^ https://new.com/?utm_source=old&utm_medium=redirect"
 }
 
-@test "apache_generate_redirect_config redirects bare when the target has a fragment (#47)" {
-    run apache_generate_redirect_config "old.com" "https://new.com/page#top" 301
-    assert_success
-    assert_output --partial "RedirectMatch 301 ^ https://new.com/page#top"
-}
-
 @test "apache_generate_redirect_config supports 302 redirect" {
     run apache_generate_redirect_config "old.com" "https://new.com/" 302
     assert_success

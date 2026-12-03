@@ -1033,6 +1033,14 @@ create_redirect() {
         return 1
     fi
 
+    # A fragment never reaches the server, and Apache would append the client's
+    # query string to it, so it is rejected instead of redirecting differently
+    # on the two backends.
+    if [[ "$target_url" == *"#"* ]]; then
+        log_error "Redirect target must not contain a fragment (#): $target_url"
+        return 1
+    fi
+
     local config_file
     config_file=$(_ws_dispatch vhost_config_path "$source_domain")
     if [[ -f "$config_file" ]]; then
@@ -1040,7 +1048,7 @@ create_redirect() {
         return 1
     fi
 
-    log_info "Creating redirect: $source_domain -> $target_url ($code)"
+    log_info "Creating redirect:$source_domain -> $target_url ($code)"
 
     local config
     config=$(_ws_dispatch generate_redirect_config "$source_domain" "$target_url" "$code")

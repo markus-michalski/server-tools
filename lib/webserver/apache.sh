@@ -151,10 +151,10 @@ apache_generate_redirect_config() {
     # prefix match glues the rest of the path onto it, so without the slash
     # https://new.com + a/b would become https://new.coma/b. (RedirectMatch is
     # not used for this: it decodes %3F and %2F in the path, "Redirect" does not.)
-    # A target with a query string or fragment cannot take a path: it is a fixed
-    # address and the redirect is bare, as on nginx.
+    # A target with a query string cannot take a path: it is a fixed address
+    # and the redirect is bare, as on nginx.
     local redirect_rule
-    if [[ "$target_url" == *[?#]* ]]; then
+    if [[ "$target_url" == *\?* ]]; then
         redirect_rule="RedirectMatch ${code} ^ ${target_url}"
     else
         redirect_rule="Redirect ${code} / ${target_url%/}/"

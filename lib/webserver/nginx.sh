@@ -155,11 +155,10 @@ nginx_generate_redirect_config() {
 
     # The request path and query are appended to the target, exactly as the
     # Apache redirect vhost does. A trailing slash on the target is dropped
-    # because $request_uri starts with one. A target with a query string or
-    # fragment cannot take a path: it is a fixed address and the redirect is
-    # bare, as on Apache.
+    # because $request_uri starts with one. A target with a query string cannot
+    # take a path: it is a fixed address and the redirect is bare, as on Apache.
     local destination
-    if [[ "$target_url" == *[?#]* ]]; then
+    if [[ "$target_url" == *\?* ]]; then
         destination="${target_url}"
     else
         destination="${target_url%/}\$request_uri"

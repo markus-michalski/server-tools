@@ -370,6 +370,20 @@ setup_recreate_env() {
     assert_output --partial "Results: 1/1 successful"
 }
 
+@test "recreate_all_ssl survives a failing certbot delete under set -e, as bin/server-tools runs it (#53)" {
+    setup_recreate_env
+    export DELETE_RC=1 _LE_ROOT TEST_TMPDIR
+    # bats runs a function with errexit off, so the strict shell is a real one
+    {
+        declare -p
+        declare -f
+    } >"${TEST_TMPDIR}/state.sh" 2>/dev/null
+    run bash -c 'source "$1" 2>/dev/null; set -euo pipefail; recreate_all_ssl' _ "${TEST_TMPDIR}/state.sh"
+    assert_success
+    assert_output --partial "OK: example.com"
+    assert_output --partial "Results: 1/1 successful"
+}
+
 @test "recreate_all_ssl restore keeps the symlinks of the live directory (#53)" {
     setup_recreate_env
     rm "${_LE_ROOT}/live/example.com/fullchain.pem"
@@ -457,6 +471,16 @@ setup_recreate_env() {
     assert_success
 }
 
+@test "fix_ssl_redirect_scheme warns and fails when the SSL vhost cannot be rewritten (#38)" {
+    export ST_APACHE_SITES_AVAILABLE="${TEST_TMPDIR}/sites-available"
+    mkdir -p "$ST_APACHE_SITES_AVAILABLE"
+    printf '%s\n' '    RewriteRule ^(.*)$ http://www.example.com$1 [R=301,L]' >"${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    sed() { return 1; }
+    run fix_ssl_redirect_scheme "example.com"
+    assert_failure
+    assert_output --partial "Could not fix the www redirect in SSL config"
+}
+
 # --- ST_LETSENCRYPT_LIVE_DIR is honoured everywhere (#53) ---
 
 @test "cert_exists and get_cert_expiry read ST_LETSENCRYPT_LIVE_DIR (#53)" {
@@ -485,6 +509,24 @@ setup_recreate_env() {
     run setup_ssl "example.com" "admin@example.com"
     assert_success
     assert_output --partial "only covers example.com"
+}
+
+@test "setup_ssl rewrites the www redirect that certbot copied into the SSL vhost to https (#38)" {
+    export ST_APACHE_SITES_AVAILABLE="${TEST_TMPDIR}/sites-available"
+    mkdir -p "$ST_APACHE_SITES_AVAILABLE"
+    apache_vhost_exists() { return 0; }
+    certbot_installed() { return 0; }
+    apache_reload() { return 0; }
+    certbot() {
+        printf '%s\n' '<VirtualHost *:443>' \
+            '    RewriteRule ^(.*)$ http://www.example.com$1 [R=301,L]' \
+            '</VirtualHost>' >"${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    }
+    run setup_ssl "example.com" "admin@example.com"
+    assert_success
+    run cat "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    assert_output --partial 'RewriteRule ^(.*)$ https://www.example.com$1 [R=301,L]'
+    refute_output --partial 'http://www.example.com'
 }
 
 # --- recreate_all_ssl / setup_ssl_renewal webserver guard ---

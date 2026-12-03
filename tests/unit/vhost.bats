@@ -166,6 +166,16 @@ teardown() {
     assert_output --partial "Invalid redirect code"
 }
 
+@test "create_redirect rejects a target with a fragment and writes nothing (#47)" {
+    export ST_APACHE_SITES_AVAILABLE="${TEST_TMPDIR}/sites-available"
+    mkdir -p "$ST_APACHE_SITES_AVAILABLE"
+    run create_redirect "old.example.com" "https://new.example.com/page#top" 301
+    assert_failure
+    assert_output --partial "must not contain a fragment"
+    run find "$ST_APACHE_SITES_AVAILABLE" -type f
+    assert_output ""
+}
+
 @test "add_www_redirect rejects invalid domain" {
     run add_www_redirect "bad;domain"
     assert_failure

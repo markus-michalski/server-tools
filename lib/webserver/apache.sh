@@ -147,11 +147,18 @@ apache_generate_redirect_config() {
     local code="${3:-301}"
 
     # The request path and query are appended to the target, exactly as the
-    # nginx redirect vhost does. Plain "Redirect / URL" is not used: it glues
-    # the rest of the path onto a target without trailing slash
-    # (https://new.com + a/b = https://new.coma/b). A trailing slash on the
-    # target is dropped because the captured path starts with one.
-    local target="${target_url%/}"
+    # nginx redirect vhost does. The target always gets a trailing slash: the
+    # prefix match glues the rest of the path onto it, so without the slash
+    # https://new.com + a/b would become https://new.coma/b. (RedirectMatch is
+    # not used for this: it decodes %3F and %2F in the path, "Redirect" does not.)
+    # A target with a query string or fragment cannot take a path: it is a fixed
+    # address and the redirect is bare, as on nginx.
+    local redirect_rule
+    if [[ "$target_url" == *[?#]* ]]; then
+        redirect_rule="RedirectMatch ${code} ^ ${target_url}"
+    else
+        redirect_rule="Redirect ${code} / ${target_url%/}/"
+    fi
     cat <<REDIRECTEOF
 # Redirect vhost for ${source_domain}
 # Created by server-tools on $(date '+%Y-%m-%d %H:%M:%S')
@@ -159,7 +166,7 @@ apache_generate_redirect_config() {
     ServerName ${source_domain}
     ServerAdmin ${ST_APACHE_SERVER_ADMIN}
 
-    RedirectMatch ${code} ^(.*)\$ ${target}\$1
+    ${redirect_rule}
 
     ErrorLog ${ST_APACHE_LOG_DIR:-/var/log/apache2}/${source_domain}-error.log
 </VirtualHost>

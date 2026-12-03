@@ -229,6 +229,20 @@ teardown() {
     assert_output --partial 'return 301 https://new.com/base$request_uri;'
 }
 
+@test "nginx_generate_redirect_config redirects bare when the target has a query string (#47)" {
+    run nginx_generate_redirect_config "old.com" "https://new.com/?utm_source=old&utm_medium=redirect" 301
+    assert_success
+    assert_output --partial 'return 301 https://new.com/?utm_source=old&utm_medium=redirect;'
+    refute_output --partial 'request_uri'
+}
+
+@test "nginx_generate_redirect_config redirects bare when the target has a fragment (#47)" {
+    run nginx_generate_redirect_config "old.com" "https://new.com/page#top" 301
+    assert_success
+    assert_output --partial 'return 301 https://new.com/page#top;'
+    refute_output --partial 'request_uri'
+}
+
 @test "nginx_generate_www_redirect_snippet generates to_www rule" {
     run nginx_generate_www_redirect_snippet "example.com" "to_www"
     assert_success

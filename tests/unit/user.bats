@@ -55,10 +55,7 @@ stub_domain_user_creation() {
     getent() { [[ $# -eq 1 ]]; }
     check_acl_support() { return 0; }
     apache_vhost_exists() { return 0; }
-    useradd() {
-        echo "useradd $*" >>"${TEST_TMPDIR}/commands.log"
-        return 1
-    }
+    useradd() { echo "useradd $*" >>"${TEST_TMPDIR}/commands.log"; return 1; }
 }
 
 teardown() {
@@ -441,10 +438,7 @@ _delete_mocks() {
         _USER_LOGS_DIR="${_USER_HOME}/logs"
     }
     usermod() { echo "usermod" >>"${TEST_TMPDIR}/order"; }
-    pkill() {
-        echo "pkill" >>"${TEST_TMPDIR}/order"
-        return 0
-    }
+    pkill() { echo "pkill" >>"${TEST_TMPDIR}/order"; return 0; }
     pgrep() { return 1; }
     remove_acl_rules() { echo "remove_acl" >>"${TEST_TMPDIR}/order"; }
     userdel() { echo "userdel" >>"${TEST_TMPDIR}/order"; }
@@ -484,10 +478,7 @@ _delete_mocks() {
 
 @test "delete_domain_user does not delete the user when ownership cannot be restored (#63)" {
     _delete_mocks
-    remove_acl_rules() {
-        echo "remove_acl" >>"${TEST_TMPDIR}/order"
-        return 1
-    }
+    remove_acl_rules() { echo "remove_acl" >>"${TEST_TMPDIR}/order"; return 1; }
     run delete_domain_user "devuser"
     assert_failure
     run grep -c "userdel" "${TEST_TMPDIR}/order"
@@ -553,10 +544,7 @@ _delete_mocks() {
 
 @test "delete_domain_user tells how to unlock the account when it stops after locking (#63)" {
     _delete_mocks
-    remove_acl_rules() {
-        echo "remove_acl" >>"${TEST_TMPDIR}/order"
-        return 1
-    }
+    remove_acl_rules() { echo "remove_acl" >>"${TEST_TMPDIR}/order"; return 1; }
     run delete_domain_user "devuser"
     assert_failure
     assert_output --partial "usermod --unlock"
@@ -579,14 +567,8 @@ _create_mocks() {
     useradd() { return 0; }
     create_ssh_dir() { return 0; }
     apply_acl_rules() { return 1; }
-    remove_acl_rules() {
-        echo "remove_acl" >>"${TEST_TMPDIR}/order"
-        return 0
-    }
-    userdel() {
-        echo "userdel" >>"${TEST_TMPDIR}/order"
-        return 0
-    }
+    remove_acl_rules() { echo "remove_acl" >>"${TEST_TMPDIR}/order"; return 0; }
+    userdel() { echo "userdel" >>"${TEST_TMPDIR}/order"; return 0; }
 }
 
 @test "create_domain_user gives ownership back before it removes the user after an ACL failure (#63)" {
@@ -600,10 +582,7 @@ userdel"
 
 @test "create_domain_user keeps the user when ownership cannot be given back (#63)" {
     _create_mocks
-    remove_acl_rules() {
-        echo "remove_acl" >>"${TEST_TMPDIR}/order"
-        return 1
-    }
+    remove_acl_rules() { echo "remove_acl" >>"${TEST_TMPDIR}/order"; return 1; }
     run create_domain_user "example.com" "newdev"
     assert_failure
     assert_output --partial "NOT removed"

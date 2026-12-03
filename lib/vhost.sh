@@ -468,14 +468,15 @@ harden_all_domains() {
 # =============================================================================
 
 # Normalise a --preserve-host value to the "true"/"false" the generators expect.
-# Accepts on|true|1 and off|false|0 in any case; prints the result.
+# Accepts on|true|yes|1 and off|false|no|0 in any case; prints the result. The
+# same rule applies to the configuration default ST_PROXY_PRESERVE_HOST.
 normalize_preserve_host() {
     local value="${1:-}"
     case "${value,,}" in
-        on | true | 1) echo "true" ;;
-        off | false | 0) echo "false" ;;
+        on | true | yes | 1) echo "true" ;;
+        off | false | no | 0) echo "false" ;;
         *)
-            log_error "Invalid --preserve-host value '${value}' (use on or off)"
+            log_error "Invalid --preserve-host / ST_PROXY_PRESERVE_HOST value '${value}' (use on or off)"
             return 1
             ;;
     esac
@@ -1044,8 +1045,12 @@ create_redirect() {
     local config
     config=$(_ws_dispatch generate_redirect_config "$source_domain" "$target_url" "$code")
 
-    safe_write_file "$config_file" "$config" 644
-    _ws_dispatch enable_site "$source_domain" || return 1
+    safe_write_file "$config_file" "$config" 644 || return 1
+    if ! _ws_dispatch enable_site "$source_domain"; then
+        # Without this the leftover file makes every retry stop at "Config already exists"
+        rm -f "$config_file"
+        return 1
+    fi
     if ! _ws_dispatch reload; then
         log_error "Webserver reload failed - rolling back..."
         _ws_dispatch disable_site "$source_domain"

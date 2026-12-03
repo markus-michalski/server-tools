@@ -273,26 +273,45 @@ teardown() {
 @test "apache_generate_redirect_config keeps the request path and query (#47)" {
     run apache_generate_redirect_config "old.com" "https://new.com/" 301
     assert_success
-    assert_output --partial 'RedirectMatch 301 ^(.*)$ https://new.com$1'
+    assert_output --partial "Redirect 301 / https://new.com/"
+    refute_output --partial "RedirectMatch"
 }
 
 @test "apache_generate_redirect_config gives a target without trailing slash the same result (#47)" {
     # "Redirect / https://new.com" would turn /a/b into https://new.coma/b
     run apache_generate_redirect_config "old.com" "https://new.com" 301
     assert_success
-    assert_output --partial 'RedirectMatch 301 ^(.*)$ https://new.com$1'
+    assert_output --partial "Redirect 301 / https://new.com/"
 }
 
 @test "apache_generate_redirect_config appends the path to a target with a base path (#47)" {
-    run apache_generate_redirect_config "old.com" "https://new.com/base/" 301
+    run apache_generate_redirect_config "old.com" "https://new.com/base" 301
     assert_success
-    assert_output --partial 'RedirectMatch 301 ^(.*)$ https://new.com/base$1'
+    assert_output --partial "Redirect 301 / https://new.com/base/"
+}
+
+@test "apache_generate_redirect_config does not use RedirectMatch, which decodes %3F and %2F (#47)" {
+    run apache_generate_redirect_config "old.com" "https://new.com/" 301
+    assert_success
+    refute_output --partial "RedirectMatch"
+}
+
+@test "apache_generate_redirect_config redirects bare when the target has a query string (#47)" {
+    run apache_generate_redirect_config "old.com" "https://new.com/?utm_source=old&utm_medium=redirect" 301
+    assert_success
+    assert_output --partial "RedirectMatch 301 ^ https://new.com/?utm_source=old&utm_medium=redirect"
+}
+
+@test "apache_generate_redirect_config redirects bare when the target has a fragment (#47)" {
+    run apache_generate_redirect_config "old.com" "https://new.com/page#top" 301
+    assert_success
+    assert_output --partial "RedirectMatch 301 ^ https://new.com/page#top"
 }
 
 @test "apache_generate_redirect_config supports 302 redirect" {
     run apache_generate_redirect_config "old.com" "https://new.com/" 302
     assert_success
-    assert_output --partial "RedirectMatch 302"
+    assert_output --partial "Redirect 302 / https://new.com/"
 }
 
 @test "apache_generate_redirect_config logs below ST_APACHE_LOG_DIR (#47)" {

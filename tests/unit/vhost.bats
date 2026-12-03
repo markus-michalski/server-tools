@@ -454,14 +454,14 @@ capture_vhost_config() {
     }
 }
 
-@test "normalize_preserve_host maps on/true/1 to true and off/false/0 to false (#37)" {
+@test "normalize_preserve_host maps on/true/yes/1 to true and off/false/no/0 to false (#37)" {
     local v
-    for v in on ON true True 1; do
+    for v in on ON true True yes 1; do
         run normalize_preserve_host "$v"
         assert_success
         assert_output "true"
     done
-    for v in off OFF false False 0; do
+    for v in off OFF false False no 0; do
         run normalize_preserve_host "$v"
         assert_success
         assert_output "false"
@@ -624,13 +624,16 @@ stub_apache_reload_ok() {
     setup_web_root
     apache_enable_site() { echo "enable $1" >>"${TEST_TMPDIR}/webserver.log"; }
     apache_disable_site() { echo "disable $1" >>"${TEST_TMPDIR}/webserver.log"; }
-    apache_reload() { return 1; }
+    apache_reload() { echo "reload" >>"${TEST_TMPDIR}/webserver.log"; return 1; }
     run create_redirect "old.example.com" "https://new.example.com/" 301
     assert_failure
     assert_not_exists "${ST_APACHE_SITES_AVAILABLE}/old.example.com.conf"
     run cat "${TEST_TMPDIR}/webserver.log"
     assert_line "enable old.example.com"
     assert_line "disable old.example.com"
+    # the failed reload, then a second one that brings the webserver back
+    run grep -c '^reload$' "${TEST_TMPDIR}/webserver.log"
+    assert_output "2"
 }
 
 @test "create_redirect keeps the config and the enabled site when the reload succeeds (#48)" {
@@ -643,6 +646,94 @@ stub_apache_reload_ok() {
     assert_exists "${ST_APACHE_SITES_AVAILABLE}/old.example.com.conf"
     run cat "${TEST_TMPDIR}/webserver.log"
     refute_output --partial "disable"
+}
+
+# --- review round 1: failure branches and the configured default (#37, #38, #48) ---
+
+@test "create_vhost proxy mode takes the preserve-host default from ST_PROXY_PRESERVE_HOST, also yes/no (#37)" {
+    setup_web_root
+    stub_webserver
+    capture_vhost_config
+    ST_WEBSERVER=apache
+    ST_PROXY_PRESERVE_HOST=no
+    run create_vhost "app.example.com" "" "" "" "false" "proxy" "http://localhost:3000" "false" "" "true"
+    assert_success
+    assert_file_contains "${TEST_TMPDIR}/vhost.conf" "ProxyPreserveHost Off"
+    ST_PROXY_PRESERVE_HOST=yes
+    run create_vhost "app.example.com" "" "" "" "false" "proxy" "http://localhost:3000" "false" "" "true"
+    assert_success
+    assert_file_contains "${TEST_TMPDIR}/vhost.conf" "ProxyPreserveHost On"
+}
+
+@test "create_vhost proxy mode names the config variable when the default is not a valid value (#37)" {
+    setup_web_root
+    stub_webserver
+    capture_vhost_config
+    ST_PROXY_PRESERVE_HOST=sometimes
+    run create_vhost "app.example.com" "" "" "" "false" "proxy" "http://localhost:3000" "false" "" "true"
+    assert_failure
+    assert_output --partial "ST_PROXY_PRESERVE_HOST"
+}
+
+@test "add_www_redirect restores the port 80 vhost when the SSL vhost cannot be changed (#38)" {
+    setup_web_root
+    stub_apache_reload_ok
+    write_apache_pair "example.com"
+    eval "_real_insert() $(declare -f apache_insert_before_close | tail -n +2)"
+    apache_insert_before_close() {
+        [[ "$1" == *-le-ssl.conf ]] && return 1
+        _real_insert "$@"
+    }
+    run add_www_redirect "example.com" "to_www"
+    assert_failure
+    run grep -c "Redirect non-www" "${ST_APACHE_SITES_AVAILABLE}/example.com.conf"
+    assert_output "0"
+    run grep -c "Redirect non-www" "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    assert_output "0"
+}
+
+@test "change_php_version restores both vhost files when the SSL vhost cannot be changed (#38)" {
+    setup_web_root
+    stub_apache_reload_ok
+    write_apache_pair "example.com" 8.1
+    apache_change_php_version_in_config() {
+        [[ "$1" == *-le-ssl.conf ]] && return 1
+        sed -i "s|php8.1-fpm|php${2}-fpm|" "$1"
+    }
+    run change_php_version "example.com" "8.3"
+    assert_failure
+    assert_file_contains "${ST_APACHE_SITES_AVAILABLE}/example.com.conf" "php8.1-fpm.sock"
+    assert_file_contains "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf" "php8.1-fpm.sock"
+}
+
+@test "create_redirect removes the config when the site cannot be enabled, so a retry works (#48)" {
+    setup_web_root
+    apache_enable_site() { return 1; }
+    apache_reload() { return 0; }
+    run create_redirect "old.example.com" "https://new.example.com/" 301
+    assert_failure
+    assert_not_exists "${ST_APACHE_SITES_AVAILABLE}/old.example.com.conf"
+    apache_enable_site() { return 0; }
+    run create_redirect "old.example.com" "https://new.example.com/" 301
+    assert_success
+    assert_exists "${ST_APACHE_SITES_AVAILABLE}/old.example.com.conf"
+}
+
+@test "create_redirect rolls back under nginx when the reload fails (#48)" {
+    setup_web_root
+    ST_WEBSERVER=nginx
+    export ST_NGINX_SITES_AVAILABLE="${TEST_TMPDIR}/nginx-sites"
+    mkdir -p "$ST_NGINX_SITES_AVAILABLE"
+    nginx_enable_site() { echo "enable $1" >>"${TEST_TMPDIR}/webserver.log"; }
+    nginx_disable_site() { echo "disable $1" >>"${TEST_TMPDIR}/webserver.log"; }
+    nginx_reload() { echo "reload" >>"${TEST_TMPDIR}/webserver.log"; return 1; }
+    run create_redirect "old.example.com" "https://new.example.com/" 301
+    assert_failure
+    assert_not_exists "${ST_NGINX_SITES_AVAILABLE}/old.example.com"
+    run cat "${TEST_TMPDIR}/webserver.log"
+    assert_line "disable old.example.com"
+    run grep -c '^reload$' "${TEST_TMPDIR}/webserver.log"
+    assert_output "2"
 }
 
 @test "check_log_entries rejects a file with more than one name" {

@@ -370,7 +370,7 @@ setup_recreate_env() {
     assert_output --partial "Results: 1/1 successful"
 }
 
-@test "recreate_all_ssl survives a failing certbot delete under set -e, as bin/server-tools runs it (#53)" {
+@test "recreate_all_ssl survives a failing certbot delete under set -e (#53)" {
     setup_recreate_env
     export DELETE_RC=1 _LE_ROOT TEST_TMPDIR
     # bats runs a function with errexit off, so the strict shell is a real one

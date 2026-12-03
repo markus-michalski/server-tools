@@ -1048,7 +1048,7 @@ create_redirect() {
         return 1
     fi
 
-    log_info "Creating redirect:$source_domain -> $target_url ($code)"
+    log_info "Creating redirect: $source_domain -> $target_url ($code)"
 
     local config
     config=$(_ws_dispatch generate_redirect_config "$source_domain" "$target_url" "$code")

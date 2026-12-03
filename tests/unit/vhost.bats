@@ -653,6 +653,7 @@ stub_apache_reload_ok() {
     apache_reload() { return 0; }
     run create_redirect "old.example.com" "https://new.example.com/" 301
     assert_success
+    assert_output --partial "Creating redirect: old.example.com -> https://new.example.com/ (301)"
     assert_exists "${ST_APACHE_SITES_AVAILABLE}/old.example.com.conf"
     run cat "${TEST_TMPDIR}/webserver.log"
     refute_output --partial "disable"

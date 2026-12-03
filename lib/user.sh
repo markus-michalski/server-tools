@@ -313,8 +313,10 @@ create_domain_user() {
     fi
 
     # Warn if no vhost exists
-    if ! apache_vhost_exists "$domain"; then
-        log_warn "No Apache vhost found for '$domain'. User will be created but web access may not work."
+    if ! _ws_dispatch vhost_exists "$domain"; then
+        local ws_label="Apache"
+        [[ "${ST_WEBSERVER:-apache}" == "nginx" ]] && ws_label="nginx"
+        log_warn "No ${ws_label} vhost found for '$domain'. User will be created but web access may not work."
         confirm "Continue without vhost?" || return 1
     fi
 

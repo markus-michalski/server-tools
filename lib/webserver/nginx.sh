@@ -153,11 +153,10 @@ nginx_generate_redirect_config() {
     local target_url="$2"
     local code="${3:-301}"
 
-    # Deliberately NOT appending $request_uri: Apache's redirect vhost
-    # (apache_generate_redirect_config, using the "Redirect" directive) does a
-    # bare redirect that does not forward the original request path either.
-    # Matching that cross-backend behavior matters more here than idiomatic
-    # nginx style, so this stays a plain "return CODE URL;".
+    # The request path and query are appended to the target, exactly as the
+    # Apache redirect vhost does (RedirectMatch). A trailing slash on the
+    # target is dropped because $request_uri starts with one.
+    local target="${target_url%/}"
     cat <<REDIRECTEOF
 # Redirect vhost for ${source_domain}
 # Created by server-tools on $(date '+%Y-%m-%d %H:%M:%S')
@@ -165,7 +164,7 @@ server {
     listen 80;
     server_name ${source_domain};
 
-    return ${code} ${target_url};
+    return ${code} ${target}\$request_uri;
 }
 REDIRECTEOF
 }

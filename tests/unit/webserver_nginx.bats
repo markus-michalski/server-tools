@@ -205,22 +205,28 @@ teardown() {
     assert_output --partial "server_name old.com;"
 }
 
-@test "nginx_generate_redirect_config supports 301" {
+@test "nginx_generate_redirect_config supports 301 and keeps the request path and query (#47)" {
     run nginx_generate_redirect_config "old.com" "https://new.com/" 301
     assert_success
-    assert_output --partial "return 301 https://new.com/;"
+    assert_output --partial 'return 301 https://new.com$request_uri;'
 }
 
 @test "nginx_generate_redirect_config supports 302" {
     run nginx_generate_redirect_config "old.com" "https://new.com/" 302
     assert_success
-    assert_output --partial "return 302 https://new.com/;"
+    assert_output --partial 'return 302 https://new.com$request_uri;'
 }
 
-@test "nginx_generate_redirect_config does not append \$request_uri (matches Apache's bare redirect)" {
-    run nginx_generate_redirect_config "old.com" "https://new.com/" 301
+@test "nginx_generate_redirect_config gives a target without trailing slash the same result (#47)" {
+    run nginx_generate_redirect_config "old.com" "https://new.com" 301
     assert_success
-    refute_output --partial 'request_uri'
+    assert_output --partial 'return 301 https://new.com$request_uri;'
+}
+
+@test "nginx_generate_redirect_config appends the path to a target with a base path (#47)" {
+    run nginx_generate_redirect_config "old.com" "https://new.com/base/" 301
+    assert_success
+    assert_output --partial 'return 301 https://new.com/base$request_uri;'
 }
 
 @test "nginx_generate_www_redirect_snippet generates to_www rule" {

@@ -70,7 +70,7 @@ teardown() {
     run _ws_dispatch generate_redirect_config "old.com" "https://new.com/" 302
     assert_success
     assert_output --partial "server_name old.com;"
-    assert_output --partial "return 302 https://new.com/;"
+    assert_output --partial 'return 302 https://new.com$request_uri;'
 }
 
 # =============================================================================

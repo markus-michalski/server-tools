@@ -153,11 +153,16 @@ nginx_generate_redirect_config() {
     local target_url="$2"
     local code="${3:-301}"
 
-    # Deliberately NOT appending $request_uri: Apache's redirect vhost
-    # (apache_generate_redirect_config, using the "Redirect" directive) does a
-    # bare redirect that does not forward the original request path either.
-    # Matching that cross-backend behavior matters more here than idiomatic
-    # nginx style, so this stays a plain "return CODE URL;".
+    # The request path and query are appended to the target, exactly as the
+    # Apache redirect vhost does. A trailing slash on the target is dropped
+    # because $request_uri starts with one. A target with a query string cannot
+    # take a path: it is a fixed address and the redirect is bare, as on Apache.
+    local destination
+    if [[ "$target_url" == *\?* ]]; then
+        destination="${target_url}"
+    else
+        destination="${target_url%/}\$request_uri"
+    fi
     cat <<REDIRECTEOF
 # Redirect vhost for ${source_domain}
 # Created by server-tools on $(date '+%Y-%m-%d %H:%M:%S')
@@ -165,7 +170,7 @@ server {
     listen 80;
     server_name ${source_domain};
 
-    return ${code} ${target_url};
+    return ${code} ${destination};
 }
 REDIRECTEOF
 }
@@ -370,6 +375,9 @@ nginx_insert_before_server_close() {
     local snippet="$2"
     local tmp
     tmp=$(mktemp "${config_file}.XXXXXX")
+    # mktemp creates its file at mode 600; keep the config's own mode (640/644)
+    # instead of narrowing it with the rename below
+    chmod --reference="$config_file" "$tmp" 2>/dev/null || chmod 640 "$tmp"
     if ! { head -n -1 "$config_file" && printf '%s\n' "$snippet" && tail -n1 "$config_file"; } >"$tmp"; then
         rm -f "$tmp"
         return 1

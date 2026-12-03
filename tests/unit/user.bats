@@ -284,6 +284,41 @@ teardown() {
     assert_file_contains "${TEST_TMPDIR}/commands.log" "useradd"
 }
 
+@test "create_domain_user finds the nginx vhost and does not warn when ST_WEBSERVER=nginx (#40)" {
+    stub_domain_user_creation
+    ST_WEBSERVER=nginx
+    apache_vhost_exists() { return 1; }
+    nginx_vhost_exists() { return 0; }
+    run create_domain_user "example.com" "dev1"
+    assert_output --partial "Creating user"
+    refute_output --partial "No Apache vhost"
+    refute_output --partial "No nginx vhost"
+    assert_file_contains "${TEST_TMPDIR}/commands.log" "useradd"
+}
+
+@test "create_domain_user names nginx, not Apache, when the nginx vhost is missing (#40)" {
+    stub_domain_user_creation
+    ST_WEBSERVER=nginx
+    apache_vhost_exists() { return 0; }
+    nginx_vhost_exists() { return 1; }
+    confirm() { return 1; }
+    run create_domain_user "example.com" "dev1"
+    assert_failure
+    assert_output --partial "No nginx vhost found"
+    refute_output --partial "Apache"
+}
+
+@test "create_domain_user names Apache when the Apache vhost is missing (#40)" {
+    stub_domain_user_creation
+    ST_WEBSERVER=apache
+    apache_vhost_exists() { return 1; }
+    nginx_vhost_exists() { return 0; }
+    confirm() { return 1; }
+    run create_domain_user "example.com" "dev1"
+    assert_failure
+    assert_output --partial "No Apache vhost found"
+}
+
 @test "add_ssh_key does not touch the key file as root" {
     mkdir -p "${HOME_DIR}/.ssh"
     touch "${HOME_DIR}/.ssh/authorized_keys"

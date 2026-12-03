@@ -205,21 +205,34 @@ teardown() {
     assert_output --partial "server_name old.com;"
 }
 
-@test "nginx_generate_redirect_config supports 301" {
+@test "nginx_generate_redirect_config supports 301 and keeps the request path and query (#47)" {
     run nginx_generate_redirect_config "old.com" "https://new.com/" 301
     assert_success
-    assert_output --partial "return 301 https://new.com/;"
+    assert_output --partial 'return 301 https://new.com$request_uri;'
 }
 
 @test "nginx_generate_redirect_config supports 302" {
     run nginx_generate_redirect_config "old.com" "https://new.com/" 302
     assert_success
-    assert_output --partial "return 302 https://new.com/;"
+    assert_output --partial 'return 302 https://new.com$request_uri;'
 }
 
-@test "nginx_generate_redirect_config does not append \$request_uri (matches Apache's bare redirect)" {
-    run nginx_generate_redirect_config "old.com" "https://new.com/" 301
+@test "nginx_generate_redirect_config gives a target without trailing slash the same result (#47)" {
+    run nginx_generate_redirect_config "old.com" "https://new.com" 301
     assert_success
+    assert_output --partial 'return 301 https://new.com$request_uri;'
+}
+
+@test "nginx_generate_redirect_config appends the path to a target with a base path (#47)" {
+    run nginx_generate_redirect_config "old.com" "https://new.com/base/" 301
+    assert_success
+    assert_output --partial 'return 301 https://new.com/base$request_uri;'
+}
+
+@test "nginx_generate_redirect_config redirects bare when the target has a query string (#47)" {
+    run nginx_generate_redirect_config "old.com" "https://new.com/?utm_source=old&utm_medium=redirect" 301
+    assert_success
+    assert_output --partial 'return 301 https://new.com/?utm_source=old&utm_medium=redirect;'
     refute_output --partial 'request_uri'
 }
 
@@ -444,6 +457,22 @@ teardown() {
     assert_output "1"
     run grep -c "return 301 https://\$host\$request_uri;" "$config"
     assert_output "1"
+}
+
+@test "nginx_insert_before_server_close keeps the file mode of the config (#48)" {
+    local config="${TEST_TMPDIR}/site.conf"
+    nginx_generate_vhost_config "example.com" "" "8.3" "/var/www/example.com/html" >"$config"
+    chmod 644 "$config"
+    [[ "$(stat -c %a "$config")" == "644" ]] || skip "filesystem ignores chmod"
+
+    nginx_insert_before_server_close "$config" "    # snippet"
+    run stat -c %a "$config"
+    assert_output "644"
+
+    chmod 640 "$config"
+    nginx_insert_before_server_close "$config" "    # snippet"
+    run stat -c %a "$config"
+    assert_output "640"
 }
 
 @test "nginx_insert_before_server_close preserves every original line of the config" {

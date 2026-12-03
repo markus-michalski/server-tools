@@ -146,6 +146,19 @@ apache_generate_redirect_config() {
     local target_url="$2"
     local code="${3:-301}"
 
+    # The request path and query are appended to the target, exactly as the
+    # nginx redirect vhost does. The target always gets a trailing slash: the
+    # prefix match glues the rest of the path onto it, so without the slash
+    # https://new.com + a/b would become https://new.coma/b. (RedirectMatch is
+    # not used for this: it decodes %3F and %2F in the path, "Redirect" does not.)
+    # A target with a query string cannot take a path: it is a fixed address
+    # and the redirect is bare, as on nginx.
+    local redirect_rule
+    if [[ "$target_url" == *\?* ]]; then
+        redirect_rule="RedirectMatch ${code} ^ ${target_url}"
+    else
+        redirect_rule="Redirect ${code} / ${target_url%/}/"
+    fi
     cat <<REDIRECTEOF
 # Redirect vhost for ${source_domain}
 # Created by server-tools on $(date '+%Y-%m-%d %H:%M:%S')
@@ -153,9 +166,9 @@ apache_generate_redirect_config() {
     ServerName ${source_domain}
     ServerAdmin ${ST_APACHE_SERVER_ADMIN}
 
-    Redirect ${code} / ${target_url}
+    ${redirect_rule}
 
-    ErrorLog /var/log/apache2/${source_domain}-error.log
+    ErrorLog ${ST_APACHE_LOG_DIR:-/var/log/apache2}/${source_domain}-error.log
 </VirtualHost>
 REDIRECTEOF
 }
@@ -164,20 +177,23 @@ REDIRECTEOF
 apache_generate_www_redirect_snippet() {
     local domain="$1"
     local direction="${2:-to_www}"
+    # Scheme of the redirect target: http for the port 80 vhost, https for the
+    # certbot SSL vhost (a redirect there must not downgrade to http)
+    local scheme="${3:-http}"
 
     if [[ "$direction" == "to_www" ]]; then
         cat <<WWWEOF
     # Redirect non-www to www
     RewriteEngine On
     RewriteCond %{HTTP_HOST} ^${domain}\$ [NC]
-    RewriteRule ^(.*)\$ http://www.${domain}\$1 [R=301,L]
+    RewriteRule ^(.*)\$ ${scheme}://www.${domain}\$1 [R=301,L]
 WWWEOF
     else
         cat <<WWWEOF
     # Redirect www to non-www
     RewriteEngine On
     RewriteCond %{HTTP_HOST} ^www\.${domain}\$ [NC]
-    RewriteRule ^(.*)\$ http://${domain}\$1 [R=301,L]
+    RewriteRule ^(.*)\$ ${scheme}://${domain}\$1 [R=301,L]
 WWWEOF
     fi
 }

@@ -55,6 +55,9 @@
 # Default email for Let's Encrypt certificates
 #ST_CERTBOT_EMAIL="admin@example.com"
 
+# Directory with the Let's Encrypt certificate lineages (one folder per domain)
+#ST_LETSENCRYPT_LIVE_DIR="/etc/letsencrypt/live"
+
 # DNS provider for wildcard SSL (cloudflare, digitalocean, route53, google, linode, ovh)
 #ST_DNS_PROVIDER=""
 

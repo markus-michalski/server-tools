@@ -240,3 +240,34 @@ teardown() {
     run readlink "${ST_BIN_DIR}/st"
     assert_output "/bin/true"
 }
+
+# --- #65: git describe runs as the owner of the checkout, not as root ---
+
+@test "checkout_version runs git as the checkout's owner without safe.directory (#65)" {
+    stat() { case "$*" in *"%u"*) echo 1000 ;; *"%U"*) echo alice ;; esac; }
+    runuser() { echo "runuser $*" >"${TEST_TMPDIR}/call"; echo "v9.9.9"; }
+    git() { echo "direct git $*" >"${TEST_TMPDIR}/call"; echo "wrong"; }
+    run checkout_version "/src/server-tools"
+    assert_success
+    assert_output "v9.9.9"
+    run cat "${TEST_TMPDIR}/call"
+    assert_output --partial "runuser -u alice -- git -C /src/server-tools describe --tags --always"
+    refute_output --partial "safe.directory"
+}
+
+@test "checkout_version runs git directly for a root-owned checkout (#65)" {
+    stat() { case "$*" in *"%u"*) echo 0 ;; *"%U"*) echo root ;; esac; }
+    runuser() { echo "runuser $*" >"${TEST_TMPDIR}/call"; echo "wrong"; }
+    git() { echo "$*" >"${TEST_TMPDIR}/call"; echo "v1.2.3"; }
+    run checkout_version "/src/server-tools"
+    assert_success
+    assert_output "v1.2.3"
+    run cat "${TEST_TMPDIR}/call"
+    refute_output --partial "safe.directory"
+}
+
+@test "checkout_version fails when the owner of the checkout is unknown (#65)" {
+    stat() { case "$*" in *"%u"*) echo 4242 ;; *"%U"*) echo UNKNOWN ;; esac; }
+    run checkout_version "/src/server-tools"
+    assert_failure
+}

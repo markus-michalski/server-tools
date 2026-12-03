@@ -144,11 +144,6 @@ teardown() {
 
 # --- MySQL escaping ---
 
-@test "mysql_escape escapes single quotes" {
-    run mysql_escape "it's a test"
-    assert_output "it\\'s a test"
-}
-
 @test "mysql_escape escapes backslashes" {
     run mysql_escape 'back\slash'
     assert_output 'back\\slash'
@@ -336,6 +331,38 @@ teardown() {
 
 @test "validate_input accepts URL with port and path" {
     run validate_input "http://localhost:8080/api" "url"
+    assert_success
+}
+
+@test "validate_input rejects URL with a space in the path (#46)" {
+    run validate_input "http://a.example/x y" "url"
+    assert_failure
+    assert_output --partial "Invalid URL"
+}
+
+@test "validate_input rejects URL with an embedded newline (#46)" {
+    run validate_input $'http://a.example/x\nRewriteRule .* /evil' "url"
+    assert_failure
+    assert_output --partial "Invalid URL"
+}
+
+@test "validate_input rejects URL with a carriage return or tab (#46)" {
+    run validate_input $'http://a.example/x\r' "url"
+    assert_failure
+    run validate_input $'http://a.example/x\ty' "url"
+    assert_failure
+}
+
+@test "validate_input rejects URL with config metacharacters (#46)" {
+    local bad
+    for bad in 'http://a.example/x"y' "http://a.example/x'y" 'http://a.example/x`y' 'http://a.example/x;y' 'http://a.example/x{y}' 'http://a.example/x\y' 'http://a.example/$x'; do
+        run validate_input "$bad" "url"
+        assert_failure
+    done
+}
+
+@test "validate_input still accepts URL with query and fragment (#46)" {
+    run validate_input "https://a.example/p/a-th_1.2~x?a=1&b=2#frag" "url"
     assert_success
 }
 
@@ -580,4 +607,51 @@ teardown() {
     assert_output "timed out"
     run describe_run_failure 1
     assert_output "exit status 1"
+}
+
+# --- #62: path validator ---
+
+@test "validate_input path accepts a docroot below an allowed root (#62)" {
+    run validate_input "/var/www/example.com/public" "path"
+    assert_success
+}
+
+@test "validate_input path rejects a path outside the allowed roots (#62)" {
+    run validate_input "/etc/cron.d" "path"
+    assert_failure
+}
+
+@test "validate_input path rejects whitespace, control characters and config metacharacters (#62)" {
+    local bad
+    for bad in "/var/www/a b" $'/var/www/a\nb' $'/var/www/a\tb' '/var/www/a"b' "/var/www/a'b" '/var/www/a;b' '/var/www/a$b' '/var/www/a`b' '/var/www/a{b}' '/var/www/a\b'; do
+        run validate_input "$bad" "path"
+        assert_failure
+    done
+}
+
+# --- #65: SQL quoting ---
+
+@test "mysql_escape doubles single quotes instead of using a backslash (#65)" {
+    run mysql_escape "it's a test"
+    assert_output "it''s a test"
+}
+
+@test "mysql_grant_db_escape escapes the wildcards _ and % (#65)" {
+    local bs='\'
+    run mysql_grant_db_escape "my_db"
+    assert_output "my${bs}_db"
+    run mysql_grant_db_escape "a%b"
+    assert_output "a${bs}%b"
+    run mysql_grant_db_escape "plain"
+    assert_output "plain"
+}
+
+@test "validate_input cron_schedule rejects a newline (#65)" {
+    run validate_input $'0 3\n* * *' "cron_schedule"
+    assert_failure
+}
+
+@test "validate_input cron_schedule still accepts a normal schedule (#65)" {
+    run validate_input "*/5 0 1,15 * 1-5" "cron_schedule"
+    assert_success
 }

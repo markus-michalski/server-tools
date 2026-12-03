@@ -26,6 +26,25 @@ _st_install_dir_looks_like_ours() {
     [[ -f "${dir}/core.sh" && -f "${dir}/install.sh" ]]
 }
 
+# Print the version of a source checkout (git describe). git runs as the owner
+# of the checkout, so git's ownership check passes without being switched off
+# and root never reads the config of a repository another account controls.
+# Fails if the owner cannot be determined or git cannot describe the checkout.
+checkout_version() {
+    local repo_dir="$1"
+    local owner_uid owner
+
+    owner_uid=$(stat -c '%u' "$repo_dir" 2>/dev/null) || return 1
+    if [[ "$owner_uid" == "0" ]]; then
+        git -C "$repo_dir" describe --tags --always 2>/dev/null
+        return
+    fi
+
+    owner=$(stat -c '%U' "$repo_dir" 2>/dev/null) || return 1
+    [[ -n "$owner" && "$owner" != "UNKNOWN" ]] || return 1
+    runuser -u "$owner" -- git -C "$repo_dir" describe --tags --always 2>/dev/null
+}
+
 # Existing domains keep the directory layout of older versions until they are
 # hardened. Point to that step if any managed domain still needs it.
 warn_unhardened_domains() {
@@ -147,13 +166,13 @@ CONFIGEOF
     # repo at install_dir to describe -- the git tag only exists in the
     # source checkout we're installing from.
     #
-    # -c safe.directory=... is needed because install runs as root (via
-    # check_root) inside a checkout a normal user usually owns; without it,
-    # git's "dubious ownership" guard makes describe fail and we'd silently
-    # record "dev" -- the exact symptom this marker file exists to fix.
+    # Install runs as root (via check_root) inside a checkout a normal user
+    # usually owns. git is therefore run as the owner of the checkout (see
+    # checkout_version) instead of overriding git's "dubious ownership" guard:
+    # root must not read the configuration of a repository others control.
     local repo_dir version
     repo_dir=$(cd "${SCRIPT_DIR}/.." && pwd)
-    if ! version=$(git -c safe.directory="$repo_dir" -C "$repo_dir" describe --tags --always 2>/dev/null) || [[ -z "$version" ]]; then
+    if ! version=$(checkout_version "$repo_dir") || [[ -z "$version" ]]; then
         version="dev"
         log_warn "Could not determine version via 'git describe' in $repo_dir; recording version as 'dev'"
     fi

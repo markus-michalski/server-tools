@@ -48,6 +48,9 @@ server {
     root ${docroot};
     index index.php index.html;
 
+    # A symlink is only followed if its owner owns the target as well
+    disable_symlinks if_not_owner from=\$document_root;
+
     location / {
         try_files \$uri \$uri/ /index.php?\$query_string;
     }

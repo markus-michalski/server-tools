@@ -34,6 +34,14 @@ teardown() {
     [[ -d "${TEST_TMPDIR:-}" ]] && rm -rf "$TEST_TMPDIR"
 }
 
+# Mock the mysql client. The query arrives on stdin (see mysql_cmd), so it is
+# appended to the arguments the mock body inspects. Calls with -e (the connection
+# check) carry their query in the arguments and leave stdin alone.
+mock_mysql() {
+    mock_command "mysql" 'if [[ " $* " != *" -e "* ]]; then set -- "$@" "$(cat)"; fi
+'"$1"
+}
+
 # --- Credential loading ---
 
 @test "load_mysql_credentials verifies config file exists" {
@@ -62,28 +70,28 @@ teardown() {
 # --- Building blocks with mocked mysql ---
 
 @test "db_exists returns success when database exists" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run db_exists "testdb"
     assert_success
 }
 
 @test "db_exists returns failure when database missing" {
-    mock_command "mysql" 'echo "ERROR 1049"; exit 1'
+    mock_mysql 'echo "ERROR 1049"; exit 1'
     load_mysql_credentials
     run db_exists "nonexistent"
     assert_failure
 }
 
 @test "user_exists returns success when user exists" {
-    mock_command "mysql" 'echo -e "COUNT(*)\n1"'
+    mock_mysql 'echo -e "COUNT(*)\n1"'
     load_mysql_credentials
     run user_exists "testuser"
     assert_success
 }
 
 @test "user_exists returns failure when user missing" {
-    mock_command "mysql" 'echo -e "COUNT(*)\n0"'
+    mock_mysql 'echo -e "COUNT(*)\n0"'
     load_mysql_credentials
     run user_exists "nonexistent"
     assert_failure
@@ -91,7 +99,7 @@ teardown() {
 
 @test "create_db_only calls mysql with CREATE DATABASE" {
     local captured_query=""
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             if [[ "$arg" == *"CREATE DATABASE"* ]]; then
                 echo "OK"
@@ -109,28 +117,45 @@ teardown() {
 }
 
 @test "create_user_only calls mysql with CREATE USER" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run create_user_only "newuser" "password123"
     assert_success
 }
 
+@test "mysql_cmd passes the query via stdin, never in the process arguments (#45)" {
+    mock_command "mysql" 'printf "%s\n" "$@" >"${TEST_TMPDIR}/mysql.argv"; cat >"${TEST_TMPDIR}/mysql.stdin"; exit 0'
+    load_mysql_credentials
+    local secret="topSecretPw42"
+    run mysql_cmd "CREATE USER 'u'@'localhost' IDENTIFIED BY '${secret}'"
+    assert_success
+    # Secret must NOT appear in mysql's argument vector (readable via ps / /proc/<pid>/cmdline)
+    run grep -F "$secret" "${TEST_TMPDIR}/mysql.argv"
+    assert_failure
+    # The query must not be passed via -e
+    run grep -Fx -- "-e" "${TEST_TMPDIR}/mysql.argv"
+    assert_failure
+    # The query must reach mysql on stdin instead
+    run grep -F "$secret" "${TEST_TMPDIR}/mysql.stdin"
+    assert_success
+}
+
 @test "grant_privileges calls mysql with GRANT" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run grant_privileges "mydb" "myuser"
     assert_success
 }
 
 @test "drop_db_only calls mysql with DROP DATABASE" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run drop_db_only "olddb"
     assert_success
 }
 
 @test "drop_user_only calls mysql with DROP USER" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run drop_user_only "olduser"
     assert_success
@@ -215,7 +240,7 @@ teardown() {
 }
 
 @test "delete_database_keep_user rejects invalid username" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run delete_database_keep_user "validdb" "bad;user"
     assert_failure
@@ -242,7 +267,7 @@ teardown() {
 }
 
 @test "reassign_db_to_user rejects same old and new user" {
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             if [[ "$arg" == *"USE"* ]]; then
                 exit 0
@@ -261,7 +286,7 @@ teardown() {
 }
 
 @test "revoke_privileges calls mysql with REVOKE" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run revoke_privileges "mydb" "myuser"
     assert_success
@@ -270,21 +295,21 @@ teardown() {
 # --- grant_readonly / grant_readwrite building blocks ---
 
 @test "grant_readonly calls mysql successfully" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run grant_readonly "mydb" "myuser"
     assert_success
 }
 
 @test "grant_readwrite calls mysql successfully" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run grant_readwrite "mydb" "myuser"
     assert_success
 }
 
 @test "show_user_grants calls mysql with SHOW GRANTS" {
-    mock_command "mysql" 'echo "GRANT USAGE ON *.* TO user@localhost"; exit 0'
+    mock_mysql 'echo "GRANT USAGE ON *.* TO user@localhost"; exit 0'
     load_mysql_credentials
     run show_user_grants "myuser"
     assert_success
@@ -341,7 +366,7 @@ teardown() {
 }
 
 @test "backup_all_databases handles empty database list" {
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             if [[ "$arg" == *"SHOW DATABASES"* ]]; then
                 echo "Database"
@@ -365,7 +390,7 @@ teardown() {
 # `set -e`. Reproduce with two user databases under strict mode.
 @test "backup_all_databases backs up every database under set -e (issue #32)" {
     export ST_DB_BACKUP_DIR="${TEST_TMPDIR}/db-backups"
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             if [[ "$arg" == *"SHOW DATABASES"* ]]; then
                 echo "Database"
@@ -393,7 +418,7 @@ teardown() {
 }
 
 @test "create_database fails and reports no success when the credentials cannot be saved (issue #59)" {
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             [[ "$arg" == "USE "* ]] && exit 1
         done
@@ -409,7 +434,7 @@ teardown() {
 }
 
 @test "create_db_for_user fails and reports no success when the credentials cannot be saved (issue #59)" {
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             [[ "$arg" == "USE "* ]] && exit 1
             [[ "$arg" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 1; exit 0; }
@@ -431,7 +456,7 @@ teardown() {
 mock_mysql_failing_on() {
     export MYSQL_FAIL_ON="$1"
     export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
-    mock_command "mysql" '
+    mock_mysql '
         echo "$*" >>"$MYSQL_LOG"
         for arg in "$@"; do
             [[ "$arg" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 1; exit 0; }
@@ -494,7 +519,7 @@ mock_mysql_failing_on() {
 
 setup_delete_db() {
     export ST_DB_BACKUP_DIR="${TEST_TMPDIR}/db-backups"
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     mock_command "mysqldump" 'echo "CREATE TABLE t"'
     echo "credentials" > "${ST_CREDENTIAL_DIR}/shopdb.txt"
     load_mysql_credentials
@@ -523,7 +548,7 @@ setup_delete_db() {
 @test "delete_database does not drop the database under --yes when the dump fails (issue #58)" {
     setup_delete_db
     mock_command "mysqldump" 'exit 1'
-    mock_command "mysql" 'echo "$*" >>"${TEST_TMPDIR}/mysql.log"; exit 0'
+    mock_mysql 'echo "$*" >>"${TEST_TMPDIR}/mysql.log"; exit 0'
     export ST_AUTO_CONFIRM=true
 
     run delete_database "shopdb"
@@ -623,7 +648,7 @@ setup_delete_db() {
 
 @test "import_database accepts .sql file extension" {
     touch "${TEST_TMPDIR}/test.sql"
-    mock_command "mysql" '
+    mock_mysql '
         for arg in "$@"; do
             if [[ "$arg" == *"USE"* ]]; then
                 exit 0
@@ -638,7 +663,7 @@ setup_delete_db() {
 
 @test "import_database accepts .sql.gz file extension" {
     echo "" | gzip > "${TEST_TMPDIR}/test.sql.gz"
-    mock_command "mysql" '
+    mock_mysql '
         cat >/dev/null
         exit 0
     '
@@ -658,7 +683,7 @@ setup_delete_db() {
 # --- restore_dump building block ---
 
 @test "restore_dump rejects unsupported file format" {
-    mock_command "mysql" 'exit 0'
+    mock_mysql 'exit 0'
     load_mysql_credentials
     run restore_dump "mydb" "/tmp/test.tar.gz"
     assert_failure
@@ -671,4 +696,351 @@ setup_delete_db() {
     run export_to_file "mydb" "/tmp/test.csv"
     assert_failure
     assert_output --partial "Unsupported output format"
+}
+
+# --- #62: export output path ---
+
+@test "export_to_file refuses a relative output path (#62)" {
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    run export_to_file "mydb" "relative/out.sql"
+    assert_failure
+    assert_output --partial "absolute"
+}
+
+@test "export_to_file refuses to overwrite an existing file (#62)" {
+    mock_command "mysqldump" 'echo "new data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    echo "precious" >"${TEST_TMPDIR}/existing.sql"
+    run export_to_file "mydb" "${TEST_TMPDIR}/existing.sql"
+    assert_failure
+    assert_output --partial "already exists"
+    run cat "${TEST_TMPDIR}/existing.sql"
+    assert_output "precious"
+}
+
+@test "export_to_file refuses an output directory that is not root-controlled (#62)" {
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { log_error "not root-controlled: $1"; return 1; }
+    run export_to_file "mydb" "${TEST_TMPDIR}/out.sql"
+    assert_failure
+    assert_output --partial "not root-controlled"
+    [[ ! -e "${TEST_TMPDIR}/out.sql" ]]
+}
+
+@test "export_to_file creates the dump with a restrictive umask (#62)" {
+    mock_command "mysqldump" 'umask >"${TEST_TMPDIR}/umask.out"; echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    run export_to_file "mydb" "${TEST_TMPDIR}/out.sql"
+    assert_success
+    run cat "${TEST_TMPDIR}/umask.out"
+    assert_output "0077"
+}
+
+# --- #65: grants on databases whose name contains _ or % ---
+
+@test "grant_privileges escapes the wildcard _ in the database name (#65)" {
+    local bs='\'
+    mock_mysql 'echo "$*" >>"${TEST_TMPDIR}/q.log"; exit 0'
+    load_mysql_credentials
+    run grant_privileges "my_db" "shopuser"
+    assert_success
+    run grep -F "ON \`my${bs}_db\`.*" "${TEST_TMPDIR}/q.log"
+    assert_success
+}
+
+@test "grant_readonly and grant_readwrite escape the wildcard _ too (#65)" {
+    local bs='\'
+    mock_mysql 'echo "$*" >>"${TEST_TMPDIR}/q.log"; exit 0'
+    load_mysql_credentials
+    run grant_readonly "my_db" "shopuser"
+    assert_success
+    run grant_readwrite "my_db" "shopuser"
+    assert_success
+    run grep -cF "my${bs}_db" "${TEST_TMPDIR}/q.log"
+    assert_output "2"
+}
+
+@test "grant_privileges leaves a name without wildcards alone (#65)" {
+    mock_mysql 'echo "$*" >>"${TEST_TMPDIR}/q.log"; exit 0'
+    load_mysql_credentials
+    run grant_privileges "shopdb" "shopuser"
+    assert_success
+    run grep -F 'ON `shopdb`.*' "${TEST_TMPDIR}/q.log"
+    assert_success
+}
+
+@test "revoke_privileges removes a grant made before the escaping existed (#65)" {
+    local bs='\'
+    # only the plain form `my_db` exists: the escaped REVOKE is refused
+    mock_mysql 'case "$*" in *"'"${bs}"'_"*) echo "ERROR 1141: no such grant"; exit 1 ;; esac; exit 0'
+    load_mysql_credentials
+    run revoke_privileges "my_db" "shopuser"
+    assert_success
+}
+
+@test "revoke_privileges removes a grant made with the escaped name (#65)" {
+    local bs='\'
+    # only the escaped form exists: the plain REVOKE is refused
+    mock_mysql 'case "$*" in *"ON "?"my_db"?*) echo "ERROR 1141: no such grant"; exit 1 ;; esac; exit 0'
+    load_mysql_credentials
+    run revoke_privileges "my_db" "shopuser"
+    assert_success
+}
+
+@test "revoke_privileges fails when neither form could be revoked (#65)" {
+    mock_mysql_failing_on "REVOKE ALL"
+    run revoke_privileges "my_db" "shopuser"
+    assert_failure
+}
+
+# --- review round 1: legacy grants, db info ---
+
+@test "granting on a name with a wildcard drops the grant made on the plain name before (#65)" {
+    mock_mysql 'echo "$*" >>"${TEST_TMPDIR}/q.log"; exit 0'
+    load_mysql_credentials
+    run grant_readonly "my_db" "shopuser"
+    assert_success
+    run grep -n 'REVOKE ALL PRIVILEGES ON `my_db`' "${TEST_TMPDIR}/q.log"
+    assert_success
+    # the new grant comes first, so the user is never without access
+    local grant_line revoke_line
+    grant_line=$(grep -n "GRANT SELECT" "${TEST_TMPDIR}/q.log" | head -1 | cut -d: -f1)
+    revoke_line=$(grep -n 'REVOKE ALL PRIVILEGES ON `my_db`' "${TEST_TMPDIR}/q.log" | head -1 | cut -d: -f1)
+    [[ "$grant_line" -lt "$revoke_line" ]]
+}
+
+@test "grant_privileges and grant_readwrite drop the plain-name grant too (#65)" {
+    mock_mysql 'echo "$*" >>"${TEST_TMPDIR}/q.log"; exit 0'
+    load_mysql_credentials
+    run grant_privileges "my_db" "shopuser"
+    assert_success
+    run grant_readwrite "my_db" "shopuser"
+    assert_success
+    run grep -c 'REVOKE ALL PRIVILEGES ON `my_db`' "${TEST_TMPDIR}/q.log"
+    assert_output "2"
+}
+
+@test "granting on a name without wildcards revokes nothing (#65)" {
+    mock_mysql 'echo "$*" >>"${TEST_TMPDIR}/q.log"; exit 0'
+    load_mysql_credentials
+    run grant_privileges "shopdb" "shopuser"
+    assert_success
+    run grep -c "REVOKE" "${TEST_TMPDIR}/q.log"
+    assert_output "0"
+}
+
+@test "a failing cleanup of the plain-name grant does not fail the grant (#65)" {
+    mock_mysql 'echo "$*" >>"${TEST_TMPDIR}/q.log"; case "$*" in *REVOKE*) echo "ERROR 1141"; exit 1 ;; esac; exit 0'
+    load_mysql_credentials
+    run grant_privileges "my_db" "shopuser"
+    assert_success
+}
+
+@test "show_db_info looks up grants under the plain and the escaped name (#65)" {
+    local bs='\'
+    mock_mysql 'echo "$*" >>"${TEST_TMPDIR}/q.log"; echo "COUNT(*)"; echo 1; exit 0'
+    load_mysql_credentials
+    run show_db_info "my_db"
+    run grep "schema_privileges" "${TEST_TMPDIR}/q.log"
+    assert_success
+    assert_output --partial "'my_db'"
+    assert_output --partial "'my${bs}${bs}_db'"
+}
+
+# --- review round 1: export_to_file paths ---
+
+@test "export_to_file refuses '.' and '..' components and control characters (#62)" {
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    local bad
+    for bad in "/x/../etc/out.sql" "/x/./out.sql" "/x/a"$'\n'"b.sql" "/x/a"$'\t'"b.sql"; do
+        run export_to_file "mydb" "$bad"
+        assert_failure
+        assert_output --partial "absolute"
+    done
+}
+
+@test "export_to_file writes a plain and a gzip dump to a new file (#62)" {
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    run export_to_file "mydb" "${TEST_TMPDIR}/out.sql"
+    assert_success
+    run cat "${TEST_TMPDIR}/out.sql"
+    assert_output "data"
+    run export_to_file "mydb" "${TEST_TMPDIR}/out.sql.gz"
+    assert_success
+    run gzip -dc "${TEST_TMPDIR}/out.sql.gz"
+    assert_output "data"
+}
+
+@test "export_to_file removes a half-written dump when mysqldump fails (#62)" {
+    mock_command "mysqldump" 'echo "partial"; exit 1'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    run export_to_file "mydb" "${TEST_TMPDIR}/out.sql"
+    assert_failure
+    [[ ! -e "${TEST_TMPDIR}/out.sql" ]]
+}
+
+# --- review round 2 ---
+
+@test "export_to_file does not overwrite a file that appears while the dump is written (#62)" {
+    export TARGET="${TEST_TMPDIR}/out.sql"
+    mock_command "mysqldump" 'echo precious >"$TARGET"; echo data'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    run export_to_file "mydb" "$TARGET"
+    assert_failure
+    assert_output --partial "already exists"
+    run cat "$TARGET"
+    assert_output "precious"
+    run ls -A "$TEST_TMPDIR"
+    refute_output --partial "out.sql."
+}
+
+@test "export_to_file leaves no temporary file behind when mysqldump fails (#62)" {
+    mock_command "mysqldump" 'echo "partial"; exit 1'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    run export_to_file "mydb" "${TEST_TMPDIR}/out.sql"
+    assert_failure
+    run ls -A "$TEST_TMPDIR"
+    refute_output --partial "out.sql"
+}
+
+# --- #60: restore runs the mysql client without its dangerous commands ---
+
+_restore_recorder() {
+    mock_command "mysql" 'echo "$*" >>"${TEST_TMPDIR}/mysql.calls"; cat >"${TEST_TMPDIR}/mysql.stdin"; exit 0'
+    load_mysql_credentials
+}
+
+@test "restore_dump runs mysql with --binary-mode and --local-infile=0 for every format (#60)" {
+    _restore_recorder
+    echo "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/d.sql"
+    gzip -c "${TEST_TMPDIR}/d.sql" >"${TEST_TMPDIR}/d.sql.gz"
+    mock_command "unzip" 'echo "CREATE TABLE t (a int);"'
+    echo zip >"${TEST_TMPDIR}/d.sql.zip"
+    local f
+    for f in d.sql d.sql.gz d.sql.zip; do
+        rm -f "${TEST_TMPDIR}/mysql.calls"
+        run restore_dump "mydb" "${TEST_TMPDIR}/${f}"
+        assert_success
+        run cat "${TEST_TMPDIR}/mysql.calls"
+        assert_output --partial "--binary-mode"
+        assert_output --partial "--local-infile=0"
+        run cat "${TEST_TMPDIR}/mysql.stdin"
+        assert_output "CREATE TABLE t (a int);"
+    done
+}
+
+@test "restore_dump reports a failing mysql (#60)" {
+    mock_command "mysql" 'cat >/dev/null; echo "ERROR 1064"; exit 1'
+    load_mysql_credentials
+    echo "BROKEN" >"${TEST_TMPDIR}/d.sql"
+    run restore_dump "mydb" "${TEST_TMPDIR}/d.sql"
+    assert_failure
+    assert_output --partial "Restore failed"
+}
+
+@test "restore_dump reports a gzip dump that cannot be read (#60)" {
+    _restore_recorder
+    echo "not gzip" >"${TEST_TMPDIR}/d.sql.gz"
+    run restore_dump "mydb" "${TEST_TMPDIR}/d.sql.gz"
+    assert_failure
+    assert_output --partial "Restore failed"
+}
+
+# --- review round 3: export_to_file ---
+
+@test "export_to_file says so when the filesystem cannot make the final name (#62)" {
+    mock_command "mysqldump" 'echo data'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    ln() { return 1; }
+    run export_to_file "mydb" "${TEST_TMPDIR}/out.sql"
+    assert_failure
+    assert_output --partial "hard link"
+    refute_output --partial "already exists"
+    run ls -A "$TEST_TMPDIR"
+    refute_output --partial "out.sql"
+}
+
+@test "export_to_file removes its temporary file when it is interrupted by INT or TERM (#62)" {
+    export SUBPID_FILE="${TEST_TMPDIR}/subpid"
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    # A shell that was started with SIGINT ignored (a background job, some job
+    # runners) cannot trap it, and neither can its subshells: the INT half then
+    # tests nothing, so it is left out there
+    local sigign=0 sig
+    if [[ -r /proc/$$/status ]]; then
+        sigign=$(awk '/^SigIgn:/ { print $2 }' /proc/$$/status)
+        (((0x${sigign:-0} & 2) != 0)) && sigign=1 || sigign=0
+    fi
+    for sig in INT TERM; do
+        if [[ "$sig" == "INT" && "$sigign" == "1" ]]; then
+            echo "# SIGINT is ignored in this environment: INT not tested" >&3
+            continue
+        fi
+        export SIGNAL="$sig"
+        mock_command "mysqldump" 'echo "$PPID" >"$SUBPID_FILE"; kill -"$SIGNAL" "$PPID"; sleep 1'
+        # Only the subshell that runs the dump may remove the file: the cleanup of
+        # the calling function would hide a missing trap
+        rm() { [[ "$BASHPID" == "$(cat "$SUBPID_FILE" 2>/dev/null)" ]] || return 0; command rm "$@"; }
+        run export_to_file "mydb" "${TEST_TMPDIR}/out.sql"
+        unset -f rm
+        assert_failure
+        run ls -A "$TEST_TMPDIR"
+        refute_output --partial "out.sql."
+    done
+}
+
+# --- review round 4: the MariaDB sandbox line breaks mysql --binary-mode (MDEV-34395) ---
+
+@test "restore_dump drops the MariaDB sandbox line that --binary-mode cannot read (#60)" {
+    _restore_recorder
+    local f
+    for f in '/*M!999999\- enable the sandbox mode */' '/*!999999\- enable the sandbox mode */'; do
+        printf '%s\n' "$f" "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/d.sql"
+        run restore_dump "mydb" "${TEST_TMPDIR}/d.sql"
+        assert_success
+        run cat "${TEST_TMPDIR}/mysql.stdin"
+        assert_output "CREATE TABLE t (a int);"
+    done
+}
+
+@test "restore_dump drops the sandbox line from gzip dumps and from dumps with CRLF lines (#60)" {
+    _restore_recorder
+    printf '%s\r\n' '/*M!999999\- enable the sandbox mode */' "CREATE TABLE t (a int);" | gzip >"${TEST_TMPDIR}/d.sql.gz"
+    run restore_dump "mydb" "${TEST_TMPDIR}/d.sql.gz"
+    assert_success
+    run cat "${TEST_TMPDIR}/mysql.stdin"
+    refute_output --partial "sandbox"
+    assert_output --partial "CREATE TABLE t"
+}
+
+@test "restore_dump drops the sandbox line from zip dumps too (#60)" {
+    _restore_recorder
+    mock_command "unzip" 'printf "%s\n" "/*M!999999\\- enable the sandbox mode */" "CREATE TABLE t (a int);"'
+    echo zip >"${TEST_TMPDIR}/d.sql.zip"
+    run restore_dump "mydb" "${TEST_TMPDIR}/d.sql.zip"
+    assert_success
+    run cat "${TEST_TMPDIR}/mysql.stdin"
+    assert_output "CREATE TABLE t (a int);"
+}
+
+@test "restore_dump leaves every other line alone, also a later sandbox-like one (#60)" {
+    _restore_recorder
+    printf '%s\n' "-- first line" '/*M!999999\- enable the sandbox mode */' "CREATE TABLE t (a int);" >"${TEST_TMPDIR}/d.sql"
+    run restore_dump "mydb" "${TEST_TMPDIR}/d.sql"
+    assert_success
+    run cmp "${TEST_TMPDIR}/d.sql" "${TEST_TMPDIR}/mysql.stdin"
+    assert_success
 }

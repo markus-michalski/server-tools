@@ -38,6 +38,12 @@ validate_input() {
             fi
             ;;
         path)
+            # The path ends up unquoted in webserver configs: no whitespace, control
+            # characters, quotes, backticks, backslashes, semicolons, braces or '$'
+            if [[ "$input" =~ [[:space:][:cntrl:]\"\'\`\;\{\}\\\$] ]]; then
+                log_error "Path contains characters that are not allowed: $input"
+                return 1
+            fi
             # Path traversal protection: resolve and check against allowed roots
             local normalized
             normalized=$(realpath --canonicalize-missing "$input" 2>/dev/null || echo "")
@@ -83,8 +89,9 @@ validate_input() {
             fi
             ;;
         cron_schedule)
-            # Basic 5-field cron schedule validation
-            if [[ ! "$input" =~ ^[0-9/*,-]+[[:space:]]+[0-9/*,-]+[[:space:]]+[0-9/*,-]+[[:space:]]+[0-9/*,-]+[[:space:]]+[0-9/*,-]+$ ]]; then
+            # Basic 5-field cron schedule validation. A newline would split the
+            # crontab line, so it is refused before the pattern is applied.
+            if [[ "$input" == *$'\n'* || "$input" == *$'\r'* ]] || [[ ! "$input" =~ ^[0-9/*,-]+[[:space:]]+[0-9/*,-]+[[:space:]]+[0-9/*,-]+[[:space:]]+[0-9/*,-]+[[:space:]]+[0-9/*,-]+$ ]]; then
                 log_error "Invalid cron schedule: $input (expected: '* * * * *' format)"
                 return 1
             fi
@@ -121,8 +128,11 @@ validate_input() {
             done
             ;;
         url)
-            # Basic URL validation for redirects and proxy backends
-            if [[ ! "$input" =~ ^https?://[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?(/.*)?$ ]]; then
+            # URL validation for redirects and proxy backends. The value is written
+            # into webserver configs, so the path may not contain whitespace,
+            # control characters (incl. newlines), quotes, backticks, backslashes,
+            # semicolons, braces or '$'.
+            if [[ ! "$input" =~ ^https?://[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?(/[^[:space:][:cntrl:]\"\'\`\;\{\}\\\$]*)?$ ]]; then
                 log_error "Invalid URL: $input"
                 return 1
             fi
@@ -171,11 +181,22 @@ validate_input() {
 
 # --- String escaping ---
 
-# Escape string for MySQL queries (backslashes and single quotes)
+# Escape string for MySQL queries: single quotes are doubled (works in every
+# SQL mode), backslashes are doubled
 mysql_escape() {
     local str="$1"
     str="${str//\\/\\\\}"
-    str="${str//\'/\\\'}"
+    str="${str//\'/\'\'}"
+    echo "$str"
+}
+
+# Escape a database name for GRANT/REVOKE. There "_" and "%" are wildcards, so
+# `my_db` would also cover `myXdb`; "\_" and "\%" mean the literal characters.
+# Do not use this for CREATE, DROP or USE, where the name is taken literally.
+mysql_grant_db_escape() {
+    local str="$1"
+    str="${str//_/\\_}"
+    str="${str//%/\\%}"
     echo "$str"
 }
 

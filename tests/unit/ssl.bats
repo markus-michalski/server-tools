@@ -430,3 +430,65 @@ CERTBOT_EOF
     assert_output --partial "http://localhost:3000/"
     refute_output --partial "https://localhost:3000/"
 }
+
+@test "check_expiring_soon rejects a non-numeric days value (#64)" {
+    run check_expiring_soon "abc"
+    assert_failure
+    assert_output --partial "Invalid days"
+}
+
+@test "check_expiring_soon rejects a negative days value (#64)" {
+    run check_expiring_soon "-5"
+    assert_failure
+    assert_output --partial "Invalid days"
+}
+
+@test "check_expiring_soon rejects an injection-style days value (#64)" {
+    run check_expiring_soon 'a[$(touch '"${TEST_TMPDIR}"'/pwned-64)]'
+    assert_failure
+    assert_output --partial "Invalid days"
+    [[ ! -e "${TEST_TMPDIR}/pwned-64" ]]
+}
+
+@test "check_expiring_soon rejects leading zeros, which bash would read as octal (#64)" {
+    run check_expiring_soon "08"
+    assert_failure
+    assert_output --partial "Invalid days"
+    run check_expiring_soon "010"
+    assert_failure
+}
+
+@test "check_expiring_soon accepts 0 and plain numbers (#64)" {
+    export ST_NO_LETSENCRYPT=1
+    run check_expiring_soon "0"
+    refute_output --partial "Invalid days"
+    run check_expiring_soon "30"
+    refute_output --partial "Invalid days"
+}
+
+# --- #65: DNS provider is validated on every path ---
+
+@test "setup_wildcard_ssl rejects an unknown provider even when a matching plugin is installed (#65)" {
+    mock_command "certbot" 'echo "$*" >>"${TEST_TMPDIR}/certbot.calls"; exit 0'
+    mock_command "dpkg" 'exit 0'
+    export ST_DNS_CREDENTIALS_FILE="${TEST_TMPDIR}/creds.ini"
+    echo "x" >"$ST_DNS_CREDENTIALS_FILE"
+    run setup_wildcard_ssl "example.com" "evil-provider"
+    assert_failure
+    assert_output --partial "Unsupported DNS provider"
+    [[ ! -e "${TEST_TMPDIR}/certbot.calls" ]]
+}
+
+@test "get_dns_credentials_path rejects a provider that could change the path (#65)" {
+    export ST_DNS_CREDENTIALS_FILE=""
+    run get_dns_credentials_path "../../etc/x"
+    assert_failure
+    assert_output --partial "Unsupported DNS provider"
+}
+
+@test "certbot_dns_plugin_installed rejects an unknown provider (#65)" {
+    mock_command "certbot" 'exit 0'
+    mock_command "dpkg" 'exit 0'
+    run certbot_dns_plugin_installed "--version"
+    assert_failure
+}

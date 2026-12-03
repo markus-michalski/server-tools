@@ -742,3 +742,13 @@ EOF
     run apache_audit_vhost_config "app.example.com" "$(apache_generate_proxy_config "app.example.com" "" "http://localhost:3000" "true" "true")"
     assert_success
 }
+
+@test "apache_generate_vhost_config follows symlinks only when the owner matches (#61)" {
+    run apache_generate_vhost_config "example.com" "" "8.3" "/var/www/example.com/html"
+    assert_success
+    assert_output --partial "+SymLinksIfOwnerMatch"
+    refute_output --partial "+FollowSymLinks"
+    # Debian's apache2.conf sets FollowSymLinks for /var/www/; the vhost has to
+    # switch it off explicitly, or the owner check can be skipped
+    assert_output --partial "-FollowSymLinks"
+}

@@ -79,6 +79,33 @@ teardown() {
     assert_output --partial "Usage: server-tools db create"
 }
 
+@test "cli_database create uses ST_DB_PASSWORD when --password is omitted (#45)" {
+    create_database() { printf '%s' "$3" >"${TEST_TMPDIR}/received_pw"; }
+    export ST_DB_PASSWORD="envSecretDbPw1"
+    run cli_database create --name mydb --user myuser
+    assert_success
+    run cat "${TEST_TMPDIR}/received_pw"
+    assert_output "envSecretDbPw1"
+}
+
+@test "cli_database create prefers --password over ST_DB_PASSWORD (#45)" {
+    create_database() { printf '%s' "$3" >"${TEST_TMPDIR}/received_pw"; }
+    export ST_DB_PASSWORD="envSecretDbPw1"
+    run cli_database create --name mydb --user myuser --password cliPw2
+    assert_success
+    run cat "${TEST_TMPDIR}/received_pw"
+    assert_output "cliPw2"
+}
+
+@test "cli_user set-password uses ST_USER_PASSWORD when --password is omitted (#45)" {
+    set_user_password() { printf '%s' "$2" >"${TEST_TMPDIR}/received_pw"; }
+    export ST_USER_PASSWORD="envSecretUserPw1"
+    run cli_user set-password --username alice
+    assert_success
+    run cat "${TEST_TMPDIR}/received_pw"
+    assert_output "envSecretUserPw1"
+}
+
 @test "cli_database delete fails without --name" {
     run cli_database delete
     assert_failure
@@ -640,4 +667,43 @@ teardown() {
     run bash -c 'code=$1; unset ST_ALLOW_NO_BACKUP; set -- --yes cron list; eval "$code"; echo "[${ST_ALLOW_NO_BACKUP:-unset}] $*"' _ "$parse"
     assert_success
     assert_output "[unset] cron list"
+}
+
+# --- review round 1: --password-stdin ---
+
+@test "cli_database create reads the password from stdin with --password-stdin (#45)" {
+    create_database() { printf '%s' "$3" >"${TEST_TMPDIR}/received_pw"; }
+    run cli_database create --name mydb --user myuser --password-stdin <<<"stdinSecretPw9"
+    assert_success
+    run cat "${TEST_TMPDIR}/received_pw"
+    assert_output "stdinSecretPw9"
+}
+
+@test "cli_user set-password reads the password from stdin with --password-stdin (#45)" {
+    set_user_password() { printf '%s' "$2" >"${TEST_TMPDIR}/received_pw"; }
+    run cli_user set-password --username alice --password-stdin <<<"stdinSecretPw9"
+    assert_success
+    run cat "${TEST_TMPDIR}/received_pw"
+    assert_output "stdinSecretPw9"
+}
+
+
+# --- review round 2: --password-stdin without a password ---
+
+@test "cli_database create fails when --password-stdin gets no password (#45)" {
+    create_database() { echo called >"${TEST_TMPDIR}/called"; }
+    export ST_DB_PASSWORD="fallbackFromEnv1"
+    run cli_database create --name mydb --user myuser --password-stdin </dev/null
+    assert_failure
+    assert_output --partial "no password"
+    [[ ! -e "${TEST_TMPDIR}/called" ]]
+}
+
+@test "cli_user set-password fails when --password-stdin gets no password (#45)" {
+    set_user_password() { echo called >"${TEST_TMPDIR}/called"; }
+    export ST_USER_PASSWORD="fallbackFromEnv1"
+    run cli_user set-password --username alice --password-stdin </dev/null
+    assert_failure
+    assert_output --partial "no password"
+    [[ ! -e "${TEST_TMPDIR}/called" ]]
 }

@@ -16,6 +16,12 @@ source "${BASH_SOURCE%/*}/security.sh"
 # BUILDING BLOCKS - atomic log operations
 # =============================================================================
 
+# Remove control characters (ESC, BEL, ...) from log content so that a crafted
+# log line cannot inject terminal escape sequences. Tab and newline are kept.
+_strip_control_chars() {
+    LC_ALL=C tr -d '\000-\010\013-\037\177'
+}
+
 # Read last N lines from a log file
 tail_logfile() {
     local file="$1"
@@ -36,7 +42,7 @@ tail_logfile() {
         lines="$ST_LOG_LINES"
     fi
 
-    tail -n "$lines" "$file"
+    tail -n "$lines" "$file" | _strip_control_chars
 }
 
 # Search a log file for a pattern
@@ -55,7 +61,7 @@ grep_logfile() {
         return 1
     fi
 
-    grep -i -e "$pattern" -- "$file" 2>/dev/null | tail -n "$lines"
+    grep -i -e "$pattern" -- "$file" 2>/dev/null | tail -n "$lines" | _strip_control_chars
 }
 
 # Display name of the active webserver backend
@@ -74,6 +80,7 @@ get_webserver_error_log() {
     log_dir=$(webserver_log_dir)
 
     if [[ -n "$domain" ]]; then
+        validate_input "$domain" "domain" || return 1
         # Domain-specific log (written by both the Apache and Nginx vhost templates)
         local domain_log="${_WEB_ROOT}/${domain}/logs/error.log"
         if [[ -f "$domain_log" ]]; then
@@ -101,6 +108,7 @@ get_webserver_access_log() {
     log_dir=$(webserver_log_dir)
 
     if [[ -n "$domain" ]]; then
+        validate_input "$domain" "domain" || return 1
         local domain_log="${_WEB_ROOT}/${domain}/logs/access.log"
         if [[ -f "$domain_log" ]]; then
             echo "$domain_log"

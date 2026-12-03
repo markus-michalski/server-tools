@@ -381,3 +381,33 @@ EOF
     assert_output --partial "mysql problem"
     refute_output --partial "app problem"
 }
+
+# --- #64: input validation and terminal safety ---
+
+@test "get_webserver_error_log rejects an invalid domain (#64)" {
+    run get_webserver_error_log "../../etc"
+    assert_failure
+    assert_output --partial "Invalid domain"
+}
+
+@test "get_webserver_access_log rejects an invalid domain (#64)" {
+    run get_webserver_access_log "evil domain"
+    assert_failure
+    assert_output --partial "Invalid domain"
+}
+
+@test "tail_logfile neutralizes terminal escape sequences (#64)" {
+    printf 'ok line\n\033]0;pwned\007 evil \033[2J end\n' >"${TEST_TMPDIR}/esc.log"
+    run tail_logfile "${TEST_TMPDIR}/esc.log" 5
+    assert_success
+    [[ "$output" != *$'\033'* ]]
+    [[ "$output" != *$'\007'* ]]
+    assert_output --partial "ok line"
+}
+
+@test "grep_logfile neutralizes terminal escape sequences (#64)" {
+    printf 'match \033[31mred\033[0m\n' >"${TEST_TMPDIR}/esc.log"
+    run grep_logfile "${TEST_TMPDIR}/esc.log" "match" 5
+    assert_success
+    [[ "$output" != *$'\033'* ]]
+}

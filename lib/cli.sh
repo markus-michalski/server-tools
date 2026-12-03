@@ -32,6 +32,26 @@ cli_usage() {
     exit 1
 }
 
+# Read a password for --password-stdin and print it. On a terminal it is asked
+# for without echo; otherwise the first line of stdin is used. An empty password
+# is an error: the caller asked for stdin explicitly, so the tool must not fall
+# back to an environment variable or generate one.
+read_password_stdin() {
+    local pw=""
+
+    if [[ -t 0 ]]; then
+        IFS= read -rs -p "Password: " pw || true
+        echo >&2
+    else
+        IFS= read -r pw || true
+    fi
+    if [[ -z "$pw" ]]; then
+        log_error "--password-stdin: no password was given on stdin"
+        return 1
+    fi
+    printf '%s' "$pw"
+}
+
 # =============================================================================
 # DATABASE CLI
 # =============================================================================
@@ -57,10 +77,16 @@ cli_database() {
                         password="$2"
                         shift 2
                         ;;
+                    --password-stdin)
+                        password=$(read_password_stdin) || return 1
+                        shift
+                        ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$name" || -z "$user" ]] && cli_usage "db create" "--name <db> --user <user> [--password <pass>]"
+            [[ -z "$name" || -z "$user" ]] && cli_usage "db create" "--name <db> --user <user> [--password <pass> | --password-stdin]"
+            # --password is visible in `ps`; allow passing it via the environment instead
+            password="${password:-${ST_DB_PASSWORD:-}}"
             create_database "$name" "$user" "$password"
             ;;
         create-for-user)
@@ -175,7 +201,7 @@ cli_database() {
                     *) shift ;;
                 esac
             done
-            [[ -z "$name" ]] && cli_usage "db export" "--name <db> [--output <path>]"
+            [[ -z "$name" ]] && cli_usage "db export" "--name <db> [--output </absolute/path/to/new-file.sql[.gz]>]"
             export_db_to_file "$name" "$output"
             ;;
         list)
@@ -253,6 +279,18 @@ Actions:
   info            Show database details
   grant           Grant access to user
   grants          Show user grants
+
+Security:
+  --password is visible to other local users via 'ps' while the command runs.
+  For 'create', pipe the password in with --password-stdin, or set
+  ST_DB_PASSWORD (sudo removes it unless you run
+  'sudo --preserve-env=ST_DB_PASSWORD server-tools ...'), or omit the
+  password to auto-generate a secure one.
+  'restore' and 'import' do not check the statements of the dump and run it
+  with the administrative MySQL account: only restore dumps you trust. They
+  switch off the mysql client commands that run programs or read files.
+  'export --output' needs an absolute path to a new file in a directory only
+  root can change.
 
 Run 'server-tools db <action> --help' for details.
 EOF
@@ -1000,10 +1038,16 @@ cli_user() {
                         password="$2"
                         shift 2
                         ;;
+                    --password-stdin)
+                        password=$(read_password_stdin) || return 1
+                        shift
+                        ;;
                     *) shift ;;
                 esac
             done
-            [[ -z "$username" ]] && cli_usage "user set-password" "--username <user> [--password <pass>]"
+            [[ -z "$username" ]] && cli_usage "user set-password" "--username <user> [--password <pass> | --password-stdin]"
+            # --password is visible in `ps`; allow passing it via the environment instead
+            password="${password:-${ST_USER_PASSWORD:-}}"
             set_user_password "$username" "$password"
             ;;
         info)
@@ -1031,6 +1075,13 @@ Actions:
   add-key       Add SSH public key to user
   set-password  Set user password
   info          Show user details
+
+Security:
+  --password is visible to other local users via 'ps' while the command runs.
+  For 'set-password', pipe the password in with --password-stdin, or set
+  ST_USER_PASSWORD (sudo removes it unless you run
+  'sudo --preserve-env=ST_USER_PASSWORD server-tools ...'), or omit the
+  password to auto-generate a secure one.
 
 Run 'server-tools user <action> --help' for details.
 EOF

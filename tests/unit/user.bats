@@ -508,6 +508,40 @@ _delete_mocks() {
     [[ ! -e "${TEST_TMPDIR}/calls" ]]
 }
 
+@test "apply_acl_rules refuses an html tree that holds a file with a second hard link (#65)" {
+    _acl_dirs
+    echo content >"${HOME_DIR}/html/a"
+    ln "${HOME_DIR}/html/a" "${HOME_DIR}/html/b"
+    [[ "$(stat -c '%h' "${HOME_DIR}/html/a")" -gt 1 ]] || skip "filesystem has no hard link support"
+    chown() { echo "chown $*" >>"${TEST_TMPDIR}/calls"; }
+    setfacl() { echo "setfacl $*" >>"${TEST_TMPDIR}/calls"; }
+    run apply_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_failure
+    assert_output --partial "hard link"
+    [[ ! -e "${TEST_TMPDIR}/calls" ]]
+}
+
+@test "apply_acl_rules proceeds for an html tree of single-linked files (#65)" {
+    _acl_dirs
+    echo content >"${HOME_DIR}/html/a"
+    chown() { echo "chown $*" >>"${TEST_TMPDIR}/calls"; }
+    setfacl() { echo "setfacl $*" >>"${TEST_TMPDIR}/calls"; }
+    run apply_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_success
+    run grep -c "^chown " "${TEST_TMPDIR}/calls"
+    assert_output "1"
+}
+
+@test "remove_acl_rules restores only the departing user's files (chown --from, #65)" {
+    _acl_dirs
+    chown() { echo "chown $*" >>"${TEST_TMPDIR}/calls"; }
+    setfacl() { echo "setfacl $*" >>"${TEST_TMPDIR}/calls"; }
+    run remove_acl_rules "dev1" "${HOME_DIR}/html" "${HOME_DIR}/logs"
+    assert_success
+    run grep -Fx "chown -Rh --from=dev1 www-data:www-data ${HOME_DIR}/html" "${TEST_TMPDIR}/calls"
+    assert_success
+}
+
 @test "apply_acl_rules refuses a logs path that is not a directory (#63)" {
     mkdir -p "${HOME_DIR}/html"
     echo x >"${HOME_DIR}/logs"
@@ -527,7 +561,7 @@ _delete_mocks() {
     local top strip own
     top=$(grep -n "^setfacl -x u:www-data ${HOME_DIR}/html$" "${TEST_TMPDIR}/calls" | head -1 | cut -d: -f1)
     strip=$(grep -n "^setfacl -R -P -b ${HOME_DIR}/html$" "${TEST_TMPDIR}/calls" | head -1 | cut -d: -f1)
-    own=$(grep -n "^chown -Rh www-data:www-data ${HOME_DIR}/html$" "${TEST_TMPDIR}/calls" | head -1 | cut -d: -f1)
+    own=$(grep -n "^chown -Rh --from=dev1 www-data:www-data ${HOME_DIR}/html$" "${TEST_TMPDIR}/calls" | head -1 | cut -d: -f1)
     [[ -n "$top" && -n "$strip" && -n "$own" ]]
     [[ "$top" -lt "$strip" && "$strip" -lt "$own" ]]
 }

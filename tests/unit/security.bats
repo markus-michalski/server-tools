@@ -48,6 +48,21 @@ teardown() {
     assert_failure
 }
 
+@test "validate_input rejects a single-label domain (#65)" {
+    run validate_input "localhost" "domain"
+    assert_failure
+}
+
+@test "validate_input rejects a bare TLD (#65)" {
+    run validate_input "com" "domain"
+    assert_failure
+}
+
+@test "validate_input still accepts a multi-level domain (#65)" {
+    run validate_input "a.b.example.com" "domain"
+    assert_success
+}
+
 # --- Database validation ---
 
 @test "validate_input accepts valid database name" {

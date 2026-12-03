@@ -17,8 +17,13 @@ validate_input() {
 
     case "$type" in
         domain)
-            # RFC 1035: labels 1-63 chars, alphanumeric + hyphens, TLD 2+ letters
-            if [[ ! "$input" =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z]{2,}$ ]]; then
+            # RFC 1035: labels 1-63 chars, alphanumeric + hyphens, TLD 2+ letters.
+            # At least two labels are required (the group before the TLD repeats
+            # one-or-more times), so a single label such as "localhost" or a bare
+            # TLD is rejected: a vhost domain becomes a config file name and a
+            # directory under /var/www, where a single label could collide with
+            # the webserver's own defaults.
+            if [[ ! "$input" =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$ ]]; then
                 log_error "Invalid domain name: $input"
                 return 1
             fi

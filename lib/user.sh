@@ -110,6 +110,18 @@ apply_acl_rules() {
         fi
     done
 
+    # A file with more than one hard link shares its inode with a name that may
+    # sit outside this tree; a recursive chown would hand that inode over as
+    # well. Refuse rather than change the ownership of something that is also
+    # linked elsewhere. Only html/ is chowned below, so only html/ is checked.
+    local linked
+    linked=$(find "$html_dir" -type f -links +1 -print 2>/dev/null) || true
+    if [[ -n "$linked" ]]; then
+        log_error "Refusing to change ownership: files with more than one hard link under $html_dir:"
+        log_error "$linked"
+        return 1
+    fi
+
     # html/: change ownership to user, grant www-data ACL
     chown -Rh "${username}:${username}" "$html_dir" || {
         log_error "chown failed for $html_dir"
@@ -169,7 +181,12 @@ remove_acl_rules() {
             log_error "Could not remove the ACLs of $html_dir"
             return 1
         }
-        chown -Rh www-data:www-data "$html_dir" || {
+        # Restore only the files the departing user owns (--from). This still
+        # leaves nothing owned by the user's UID (the invariant below), but a
+        # file that the user hard-linked from elsewhere and that is owned by
+        # another account is left untouched, so a recursive chown cannot hand a
+        # foreign inode to www-data.
+        chown -Rh --from="$username" www-data:www-data "$html_dir" || {
             log_error "Could not restore ownership of $html_dir"
             return 1
         }

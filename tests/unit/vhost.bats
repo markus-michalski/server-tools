@@ -618,6 +618,33 @@ stub_apache_reload_ok() {
     assert_output "0"
 }
 
+# --- create_redirect rolls back when the reload fails (#48) ---
+
+@test "create_redirect disables the site and removes the config when the reload fails (#48)" {
+    setup_web_root
+    apache_enable_site() { echo "enable $1" >>"${TEST_TMPDIR}/webserver.log"; }
+    apache_disable_site() { echo "disable $1" >>"${TEST_TMPDIR}/webserver.log"; }
+    apache_reload() { return 1; }
+    run create_redirect "old.example.com" "https://new.example.com/" 301
+    assert_failure
+    assert_not_exists "${ST_APACHE_SITES_AVAILABLE}/old.example.com.conf"
+    run cat "${TEST_TMPDIR}/webserver.log"
+    assert_line "enable old.example.com"
+    assert_line "disable old.example.com"
+}
+
+@test "create_redirect keeps the config and the enabled site when the reload succeeds (#48)" {
+    setup_web_root
+    apache_enable_site() { echo "enable $1" >>"${TEST_TMPDIR}/webserver.log"; }
+    apache_disable_site() { echo "disable $1" >>"${TEST_TMPDIR}/webserver.log"; }
+    apache_reload() { return 0; }
+    run create_redirect "old.example.com" "https://new.example.com/" 301
+    assert_success
+    assert_exists "${ST_APACHE_SITES_AVAILABLE}/old.example.com.conf"
+    run cat "${TEST_TMPDIR}/webserver.log"
+    refute_output --partial "disable"
+}
+
 @test "check_log_entries rejects a file with more than one name" {
     setup_web_root
     mkdir -p "${_WEB_ROOT}/example.com/logs"

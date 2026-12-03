@@ -1046,7 +1046,13 @@ create_redirect() {
 
     safe_write_file "$config_file" "$config" 644
     _ws_dispatch enable_site "$source_domain" || return 1
-    _ws_dispatch reload || return 1
+    if ! _ws_dispatch reload; then
+        log_error "Webserver reload failed - rolling back..."
+        _ws_dispatch disable_site "$source_domain"
+        rm -f "$config_file"
+        _ws_dispatch reload || true
+        return 1
+    fi
 
     audit_log "INFO" "Created redirect: $source_domain -> $target_url ($code)"
     log_info "Redirect created successfully"

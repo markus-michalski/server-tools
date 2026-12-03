@@ -369,6 +369,9 @@ nginx_insert_before_server_close() {
     local snippet="$2"
     local tmp
     tmp=$(mktemp "${config_file}.XXXXXX")
+    # mktemp creates its file at mode 600; keep the config's own mode (640/644)
+    # instead of narrowing it with the rename below
+    chmod --reference="$config_file" "$tmp" 2>/dev/null || chmod 640 "$tmp"
     if ! { head -n -1 "$config_file" && printf '%s\n' "$snippet" && tail -n1 "$config_file"; } >"$tmp"; then
         rm -f "$tmp"
         return 1

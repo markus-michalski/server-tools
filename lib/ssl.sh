@@ -124,6 +124,7 @@ setup_ssl() {
 
     log_info "Creating SSL certificate for $domain..."
     echo "  Email: $email"
+    echo "  Note:  the certificate only covers ${domain}; aliases such as www.${domain} are not included"
 
     if certbot --apache -d "$domain" --non-interactive --agree-tos --email "$email" 2>&1; then
         fix_ssl_proxy_config "$domain" || log_warn "Failed to fix proxy passthrough in SSL vhost for $domain"
@@ -201,13 +202,14 @@ check_expiring_soon() {
 
     print_header "Certificates Expiring Within $days Days"
 
-    if [[ ! -d "/etc/letsencrypt/live" ]]; then
+    local live_dir="${ST_LETSENCRYPT_LIVE_DIR:-/etc/letsencrypt/live}"
+    if [[ ! -d "$live_dir" ]]; then
         echo "No certificates found"
         return 0
     fi
 
     local found=0
-    for cert_dir in /etc/letsencrypt/live/*/; do
+    for cert_dir in "$live_dir"/*/; do
         if [[ -d "$cert_dir" ]]; then
             local domain cert_file
             domain=$(basename "$cert_dir")
@@ -219,7 +221,10 @@ check_expiring_soon() {
                 now_epoch=$(date +%s)
                 days_left=$(((expiry_epoch - now_epoch) / 86400))
 
-                if [[ $days_left -le $days ]]; then
+                if [[ $days_left -lt 0 ]]; then
+                    echo "  $domain: expired $((-days_left)) days ago"
+                    found=1
+                elif [[ $days_left -le $days ]]; then
                     echo "  $domain: expires in $days_left days"
                     found=1
                 fi
@@ -296,6 +301,66 @@ EOF
     echo "Test with: sudo certbot renew --dry-run"
 }
 
+# Copy everything that belongs to the certificate of a domain into $2:
+# certificate lineage (live, archive, renewal config) and the certbot SSL vhost,
+# plus a marker when that vhost was enabled. Missing parts are skipped.
+_ssl_snapshot() {
+    local domain="$1" dest="$2"
+    local live_dir="${ST_LETSENCRYPT_LIVE_DIR:-/etc/letsencrypt/live}"
+    local le_root sites
+    le_root=$(dirname "$live_dir")
+    sites="${ST_APACHE_SITES_AVAILABLE:-/etc/apache2/sites-available}"
+
+    [[ -d "${live_dir}/${domain}" ]] && { cp -a "${live_dir}/${domain}" "${dest}/live" || return 1; }
+    [[ -d "${le_root}/archive/${domain}" ]] && { cp -a "${le_root}/archive/${domain}" "${dest}/archive" || return 1; }
+    [[ -f "${le_root}/renewal/${domain}.conf" ]] && { cp -a "${le_root}/renewal/${domain}.conf" "${dest}/renewal.conf" || return 1; }
+    if [[ -f "${sites}/${domain}-le-ssl.conf" ]]; then
+        cp -a "${sites}/${domain}-le-ssl.conf" "${dest}/ssl-vhost.conf" || return 1
+        if apache_vhost_enabled "${domain}-le-ssl"; then
+            : >"${dest}/ssl-vhost.enabled" || return 1
+        fi
+    fi
+    return 0
+}
+
+# Put back what _ssl_snapshot saved: remove whatever certbot left for the
+# domain, copy the old lineage and SSL vhost back, enable the vhost again
+# and reload. Keeps the snapshot and says where it is if anything fails.
+_ssl_restore() {
+    local domain="$1" snapshot="$2"
+    local live_dir="${ST_LETSENCRYPT_LIVE_DIR:-/etc/letsencrypt/live}"
+    local le_root sites ok=true
+    le_root=$(dirname "$live_dir")
+    sites="${ST_APACHE_SITES_AVAILABLE:-/etc/apache2/sites-available}"
+
+    rm -rf "${live_dir:?}/${domain}" "${le_root:?}/archive/${domain}"
+    rm -f "${le_root}/renewal/${domain}.conf"
+    if [[ -d "${snapshot}/live" ]]; then
+        cp -a "${snapshot}/live" "${live_dir}/${domain}" || ok=false
+    fi
+    if [[ -d "${snapshot}/archive" ]]; then
+        cp -a "${snapshot}/archive" "${le_root}/archive/${domain}" || ok=false
+    fi
+    if [[ -f "${snapshot}/renewal.conf" ]]; then
+        cp -a "${snapshot}/renewal.conf" "${le_root}/renewal/${domain}.conf" || ok=false
+    fi
+    if [[ -f "${snapshot}/ssl-vhost.conf" ]]; then
+        cp -a "${snapshot}/ssl-vhost.conf" "${sites}/${domain}-le-ssl.conf" || ok=false
+        if [[ -f "${snapshot}/ssl-vhost.enabled" ]]; then
+            apache_enable_site "${domain}-le-ssl" || ok=false
+        fi
+    fi
+    apache_reload || log_warn "Apache reload failed after restoring $domain"
+
+    if [[ "$ok" == "true" ]]; then
+        rm -rf "$snapshot"
+        log_warn "Restored the previous certificate and SSL vhost for $domain"
+    else
+        log_error "Restoring $domain failed. The snapshot is kept in $snapshot"
+        return 1
+    fi
+}
+
 # Bulk recreate all SSL certificates with Apache plugin
 recreate_all_ssl() {
     if [[ "${ST_WEBSERVER:-apache}" != "apache" ]]; then
@@ -338,32 +403,43 @@ recreate_all_ssl() {
     confirm "Continue?" || return 1
 
     local success=0 total=${#domains[@]}
+    mkdir -p "$ST_BACKUP_DIR" || return 1
 
-    # Phase 1: Disable SSL sites
-    log_info "Disabling SSL configurations..."
-    for domain in "${domains[@]}"; do
-        apache_disable_site "${domain}-le-ssl" 2>/dev/null || true
-        rm -f "${ST_APACHE_SITES_AVAILABLE:-/etc/apache2/sites-available}/${domain}-le-ssl.conf"
-    done
-    systemctl reload apache2
-
-    # Phase 2: Delete old certificates
-    log_info "Removing old certificates..."
-    for domain in "${domains[@]}"; do
-        certbot delete --cert-name "$domain" --non-interactive >/dev/null 2>&1 || true
-    done
-
-    # Phase 3: Recreate certificates
-    log_info "Creating new certificates..."
+    # One domain at a time. Each domain is snapshotted first, so a failed
+    # issuance (rate limit, DNS, network) puts the old certificate and SSL
+    # vhost back instead of leaving the domain without TLS.
     for domain in "${domains[@]}"; do
         echo ""
         echo "Processing: $domain"
         local email="${ST_CERTBOT_EMAIL:-webmaster@${domain}}"
+        local snapshot
+        snapshot=$(mktemp -d "${ST_BACKUP_DIR}/ssl-recreate-XXXXXX") || {
+            echo "  FAILED: $domain (could not create a snapshot, nothing was changed)"
+            continue
+        }
+        if ! _ssl_snapshot "$domain" "$snapshot"; then
+            echo "  FAILED: $domain (could not snapshot the certificate, nothing was changed)"
+            rm -rf "$snapshot"
+            continue
+        fi
+
+        apache_disable_site "${domain}-le-ssl" 2>/dev/null || true
+        rm -f "${ST_APACHE_SITES_AVAILABLE:-/etc/apache2/sites-available}/${domain}-le-ssl.conf"
+        if ! apache_reload; then
+            log_error "Apache reload failed after removing the SSL vhost of $domain"
+            _ssl_restore "$domain" "$snapshot"
+            echo "  FAILED: $domain (old certificate kept)"
+            continue
+        fi
+
+        certbot delete --cert-name "$domain" --non-interactive >/dev/null 2>&1 || true
         if certbot --apache -d "$domain" --non-interactive --agree-tos --email "$email" --quiet; then
             echo "  OK: $domain"
             success=$((success + 1))
+            rm -rf "$snapshot"
         else
-            echo "  FAILED: $domain"
+            _ssl_restore "$domain" "$snapshot"
+            echo "  FAILED: $domain (old certificate restored)"
         fi
     done
 

@@ -181,6 +181,126 @@ setup_ssl_delete_stubs() {
     assert_output "disable example.com-le-ssl file_present=yes"
 }
 
+# --- ssl check: expired certificates (#53) ---
+
+@test "check_expiring_soon says a certificate expired N days ago instead of a negative count (#53)" {
+    export ST_LETSENCRYPT_LIVE_DIR="${TEST_TMPDIR}/live"
+    mkdir -p "${ST_LETSENCRYPT_LIVE_DIR}/old.example.com"
+    touch "${ST_LETSENCRYPT_LIVE_DIR}/old.example.com/cert.pem"
+    openssl() { echo "notAfter=$(date -d '3 days ago' '+%b %e %H:%M:%S %Y GMT')"; }
+    run check_expiring_soon 30
+    assert_success
+    assert_output --partial "old.example.com: expired 3 days ago"
+    refute_output --partial "-3"
+}
+
+@test "check_expiring_soon still reports a certificate that is about to expire (#53)" {
+    export ST_LETSENCRYPT_LIVE_DIR="${TEST_TMPDIR}/live"
+    mkdir -p "${ST_LETSENCRYPT_LIVE_DIR}/new.example.com"
+    touch "${ST_LETSENCRYPT_LIVE_DIR}/new.example.com/cert.pem"
+    openssl() { echo "notAfter=$(date -d '4 days 12 hours' '+%b %e %H:%M:%S %Y GMT')"; }
+    run check_expiring_soon 30
+    assert_success
+    assert_output --partial "new.example.com: expires in 4 days"
+}
+
+# --- recreate_all_ssl: replace safely (#53) ---
+
+# One domain with a certificate lineage and an enabled certbot SSL vhost
+setup_recreate_env() {
+    export ST_APACHE_SITES_AVAILABLE="${TEST_TMPDIR}/sites-available"
+    export ST_LETSENCRYPT_LIVE_DIR="${TEST_TMPDIR}/le/live"
+    export ST_BACKUP_DIR="${TEST_TMPDIR}/backups"
+    _LE_ROOT="${TEST_TMPDIR}/le"
+    mkdir -p "$ST_APACHE_SITES_AVAILABLE" "${_LE_ROOT}/live/example.com" "${_LE_ROOT}/archive/example.com" "${_LE_ROOT}/renewal" "$ST_BACKUP_DIR"
+    echo "old cert" >"${_LE_ROOT}/live/example.com/fullchain.pem"
+    echo "old archive" >"${_LE_ROOT}/archive/example.com/fullchain1.pem"
+    echo "old renewal" >"${_LE_ROOT}/renewal/example.com.conf"
+    echo "old ssl vhost" >"${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    : >"${TEST_TMPDIR}/calls.log"
+    confirm() { return 0; }
+    apache_vhost_exists() { return 0; }
+    apache_vhost_enabled() { return 0; }
+    apache_disable_site() { echo "disable $1" >>"${TEST_TMPDIR}/calls.log"; }
+    apache_enable_site() { echo "enable $1" >>"${TEST_TMPDIR}/calls.log"; }
+    apache_reload() { return "${RELOAD_RC:-0}"; }
+    certbot() {
+        if [[ "$1" == "delete" ]]; then
+            echo "delete" >>"${TEST_TMPDIR}/calls.log"
+            rm -rf "${_LE_ROOT}/live/example.com" "${_LE_ROOT}/archive/example.com" "${_LE_ROOT}/renewal/example.com.conf"
+            return 0
+        fi
+        echo "issue" >>"${TEST_TMPDIR}/calls.log"
+        [[ "${ISSUE_RC:-0}" == "0" ]] || return "$ISSUE_RC"
+        mkdir -p "${_LE_ROOT}/live/example.com"
+        echo "new cert" >"${_LE_ROOT}/live/example.com/fullchain.pem"
+    }
+}
+
+@test "recreate_all_ssl replaces the certificate when issuing succeeds (#53)" {
+    setup_recreate_env
+    run recreate_all_ssl
+    assert_success
+    assert_output --partial "Results: 1/1 successful"
+    run cat "${_LE_ROOT}/live/example.com/fullchain.pem"
+    assert_output "new cert"
+}
+
+@test "recreate_all_ssl restores the old certificate and SSL vhost when issuing fails (#53)" {
+    setup_recreate_env
+    ISSUE_RC=1
+    run recreate_all_ssl
+    assert_success
+    assert_output --partial "FAILED: example.com"
+    assert_output --partial "Results: 0/1 successful"
+    run cat "${_LE_ROOT}/live/example.com/fullchain.pem"
+    assert_output "old cert"
+    run cat "${_LE_ROOT}/archive/example.com/fullchain1.pem"
+    assert_output "old archive"
+    run cat "${_LE_ROOT}/renewal/example.com.conf"
+    assert_output "old renewal"
+    run cat "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    assert_output "old ssl vhost"
+    run cat "${TEST_TMPDIR}/calls.log"
+    assert_line "enable example.com-le-ssl"
+}
+
+@test "recreate_all_ssl does not touch the certificate when the reload after removing the SSL vhost fails (#53)" {
+    setup_recreate_env
+    RELOAD_RC=1
+    run recreate_all_ssl
+    assert_output --partial "FAILED: example.com"
+    run cat "${_LE_ROOT}/live/example.com/fullchain.pem"
+    assert_output "old cert"
+    run cat "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    assert_output "old ssl vhost"
+    run cat "${TEST_TMPDIR}/calls.log"
+    refute_output --partial "delete"
+    refute_output --partial "issue"
+}
+
+@test "recreate_all_ssl leaves no snapshot behind after a successful run (#53)" {
+    setup_recreate_env
+    run recreate_all_ssl
+    assert_success
+    run find "$ST_BACKUP_DIR" -mindepth 1
+    assert_output ""
+}
+
+# --- ssl create covers only the domain itself (#53) ---
+
+@test "setup_ssl tells that the certificate covers only the domain, not its aliases (#53)" {
+    export ST_APACHE_SITES_AVAILABLE="${TEST_TMPDIR}/sites-available"
+    mkdir -p "$ST_APACHE_SITES_AVAILABLE"
+    apache_vhost_exists() { return 0; }
+    certbot_installed() { return 0; }
+    certbot() { return 0; }
+    apache_reload() { return 0; }
+    run setup_ssl "example.com" "admin@example.com"
+    assert_success
+    assert_output --partial "only covers example.com"
+}
+
 # --- recreate_all_ssl / setup_ssl_renewal webserver guard ---
 
 @test "recreate_all_ssl refuses to run when ST_WEBSERVER=nginx" {

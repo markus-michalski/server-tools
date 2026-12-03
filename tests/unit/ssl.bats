@@ -133,6 +133,54 @@ teardown() {
     assert_output --partial "only supports Apache"
 }
 
+# --- SSL vhost removal uses the configured sites directory and disables first (#39) ---
+
+setup_ssl_delete_stubs() {
+    export ST_APACHE_SITES_AVAILABLE="${TEST_TMPDIR}/sites-available"
+    mkdir -p "$ST_APACHE_SITES_AVAILABLE"
+    echo "ssl vhost" >"${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    cert_exists() { return 0; }
+    confirm() { return 0; }
+    certbot() { return "${CERTBOT_RC:-0}"; }
+    apache_reload() { return 0; }
+    apache_disable_site() {
+        local present="no"
+        [[ -f "${ST_APACHE_SITES_AVAILABLE}/${1}.conf" ]] && present="yes"
+        echo "disable $1 file_present=${present}" >>"${TEST_TMPDIR}/calls.log"
+    }
+}
+
+@test "delete_ssl disables the SSL site, then removes the file from ST_APACHE_SITES_AVAILABLE (#39)" {
+    setup_ssl_delete_stubs
+    run delete_ssl "example.com"
+    assert_success
+    assert_not_exists "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    run cat "${TEST_TMPDIR}/calls.log"
+    assert_output "disable example.com-le-ssl file_present=yes"
+}
+
+@test "delete_ssl keeps the SSL vhost enabled when certbot cannot delete the certificate (#39)" {
+    setup_ssl_delete_stubs
+    CERTBOT_RC=1
+    run delete_ssl "example.com"
+    assert_failure
+    assert_exists "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    assert_not_exists "${TEST_TMPDIR}/calls.log"
+}
+
+@test "recreate_all_ssl removes the SSL vhost from ST_APACHE_SITES_AVAILABLE (#39)" {
+    setup_ssl_delete_stubs
+    export ST_LETSENCRYPT_LIVE_DIR="${TEST_TMPDIR}/live"
+    mkdir -p "${ST_LETSENCRYPT_LIVE_DIR}/example.com"
+    apache_vhost_exists() { return 0; }
+    systemctl() { return 0; }
+    run recreate_all_ssl
+    assert_success
+    assert_not_exists "${ST_APACHE_SITES_AVAILABLE}/example.com-le-ssl.conf"
+    run cat "${TEST_TMPDIR}/calls.log"
+    assert_output "disable example.com-le-ssl file_present=yes"
+}
+
 # --- recreate_all_ssl / setup_ssl_renewal webserver guard ---
 
 @test "recreate_all_ssl refuses to run when ST_WEBSERVER=nginx" {

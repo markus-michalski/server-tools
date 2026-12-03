@@ -161,7 +161,10 @@ delete_ssl() {
     }
 
     if certbot delete --cert-name "$domain" --non-interactive 2>&1; then
-        rm -f "/etc/apache2/sites-available/${domain}-le-ssl.conf"
+        # Disable before removing the file: an enabled site would be left as a
+        # dangling symlink in sites-enabled and the reload would fail on it
+        apache_disable_site "${domain}-le-ssl" 2>/dev/null || true
+        rm -f "${ST_APACHE_SITES_AVAILABLE:-/etc/apache2/sites-available}/${domain}-le-ssl.conf"
         apache_reload || log_warn "Apache reload failed"
         audit_log "INFO" "Deleted SSL certificate for $domain"
         log_info "SSL certificate deleted for '$domain'"
@@ -340,7 +343,7 @@ recreate_all_ssl() {
     log_info "Disabling SSL configurations..."
     for domain in "${domains[@]}"; do
         apache_disable_site "${domain}-le-ssl" 2>/dev/null || true
-        rm -f "/etc/apache2/sites-available/${domain}-le-ssl.conf"
+        rm -f "${ST_APACHE_SITES_AVAILABLE:-/etc/apache2/sites-available}/${domain}-le-ssl.conf"
     done
     systemctl reload apache2
 

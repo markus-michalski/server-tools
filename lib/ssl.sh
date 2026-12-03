@@ -459,10 +459,13 @@ setup_wildcard_ssl() {
         }
     fi
 
-    # Check DNS credentials file
-    local creds_file
-    creds_file=$(get_dns_credentials_path "$provider")
-    if [[ ! -f "$creds_file" ]]; then
+    # route53 has no credentials-file option: certbot-dns-route53 reads the
+    # standard AWS credential chain (environment, ~/.aws/credentials, instance role)
+    local creds_file=""
+    if [[ "$provider" != "route53" ]]; then
+        creds_file=$(get_dns_credentials_path "$provider")
+    fi
+    if [[ "$provider" != "route53" && ! -f "$creds_file" ]]; then
         log_error "DNS credentials file not found: $creds_file"
         echo ""
         echo "Create credentials file with your API key:"
@@ -489,9 +492,13 @@ setup_wildcard_ssl() {
 
     log_info "Creating wildcard certificate for *.${domain}..."
 
+    local -a dns_args=(--dns-"$provider")
+    if [[ "$provider" != "route53" ]]; then
+        dns_args+=(--dns-"${provider}"-credentials "$creds_file")
+    fi
+
     certbot certonly \
-        --dns-"$provider" \
-        --dns-"${provider}"-credentials "$creds_file" \
+        "${dns_args[@]}" \
         -d "${domain}" \
         -d "*.${domain}" \
         --email "$email" \

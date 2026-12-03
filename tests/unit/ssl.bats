@@ -492,3 +492,27 @@ CERTBOT_EOF
     run certbot_dns_plugin_installed "--version"
     assert_failure
 }
+
+# --- #52: route53 uses the AWS credential chain, not a credentials file ---
+
+@test "setup_wildcard_ssl route53 needs no credentials file and passes no credentials flag (#52)" {
+    mock_command "certbot" 'echo "$*" >"${TEST_TMPDIR}/certbot.calls"; exit 0'
+    mock_command "dpkg" 'exit 0'
+    export ST_DNS_CREDENTIALS_FILE="${TEST_TMPDIR}/nonexistent.ini"
+    run setup_wildcard_ssl "example.com" "route53"
+    assert_success
+    run cat "${TEST_TMPDIR}/certbot.calls"
+    assert_output --partial "--dns-route53"
+    refute_output --partial "-credentials"
+}
+
+@test "setup_wildcard_ssl cloudflare still passes the credentials flag (#52)" {
+    mock_command "certbot" 'echo "$*" >"${TEST_TMPDIR}/certbot.calls"; exit 0'
+    mock_command "dpkg" 'exit 0'
+    export ST_DNS_CREDENTIALS_FILE="${TEST_TMPDIR}/creds.ini"
+    echo "x" >"$ST_DNS_CREDENTIALS_FILE"
+    run setup_wildcard_ssl "example.com" "cloudflare"
+    assert_success
+    run cat "${TEST_TMPDIR}/certbot.calls"
+    assert_output --partial "--dns-cloudflare-credentials ${TEST_TMPDIR}/creds.ini"
+}

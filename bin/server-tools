@@ -113,11 +113,13 @@ set -- "${args[@]+"${args[@]}"}"
 
 case "${1:-}" in
     install)
+        cli_no_options "install" "${@:2}"
         check_root
         load_config
         install_tools
         ;;
     uninstall)
+        cli_no_options "uninstall" "${@:2}"
         check_root
         load_config
         uninstall_tools

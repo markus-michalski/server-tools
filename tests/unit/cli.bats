@@ -707,3 +707,88 @@ teardown() {
     assert_output --partial "no password"
     [[ ! -e "${TEST_TMPDIR}/called" ]]
 }
+
+# =============================================================================
+# PER-ACTION --help, unknown options and missing values (issue #51)
+# =============================================================================
+
+@test "cli_database delete --help exits 0 with usage and does not delete (#51)" {
+    delete_database() { echo "RAN delete"; }
+    delete_database_keep_user() { echo "RAN delete"; }
+    run cli_database delete --help
+    assert_success
+    assert_output --partial "Usage: server-tools db delete"
+    refute_output --partial "RAN delete"
+}
+
+@test "cli_database delete -h exits 0 with usage (#51)" {
+    run cli_database delete -h
+    assert_success
+    assert_output --partial "Usage: server-tools db delete"
+}
+
+@test "cli_database backup-all --help exits 0 with usage and does not back up (#51)" {
+    backup_all_databases() { echo "RAN backup-all"; }
+    run cli_database backup-all --help
+    assert_success
+    assert_output --partial "Usage: server-tools db backup-all"
+    refute_output --partial "RAN backup-all"
+}
+
+@test "cli_cron list --help exits 0 with usage and does not list (#51)" {
+    list_crons() { echo "RAN list"; }
+    run cli_cron list --help
+    assert_success
+    assert_output --partial "Usage: server-tools cron list"
+    refute_output --partial "RAN list"
+}
+
+@test "cli_cron list rejects an unknown option instead of listing (#51)" {
+    list_crons() { echo "RAN list"; }
+    run cli_cron list --bogus
+    assert_failure
+    assert_output --partial "Unknown option"
+    refute_output --partial "RAN list"
+}
+
+@test "cli_vhost audit --help exits 0 with usage (#51)" {
+    run cli_vhost audit --help
+    assert_success
+    assert_output --partial "Usage: server-tools vhost audit"
+}
+
+@test "cli_database create rejects an unknown option (typo) and does not run (#51)" {
+    create_database() { echo "RAN create_database"; }
+    run cli_database create --name mydb --user u --nmae x
+    assert_failure
+    assert_output --partial "Unknown option"
+    refute_output --partial "RAN create_database"
+}
+
+@test "cli_database create gives a clear message when --name has no value, not an unbound-variable crash (#51)" {
+    create_database() { echo "RAN create_database"; }
+    run timeout 10 bash -c 'set -euo pipefail; source "'"${PROJECT_ROOT}"'/lib/cli.sh"; cli_database create --name'
+    assert_failure
+    assert_output --partial "requires a value"
+    refute_output --partial "unbound variable"
+    refute_output --partial "RAN create_database"
+}
+
+# install/uninstall --help must not start the (un)installation (issue #51, owner comment)
+@test "install --help exits 0 with usage and does not install (#51)" {
+    run bash "${PROJECT_ROOT}/bin/server-tools" install --help
+    assert_success
+    assert_output --partial "Usage: server-tools install"
+}
+
+@test "uninstall --help exits 0 with usage and does not uninstall (#51)" {
+    run bash "${PROJECT_ROOT}/bin/server-tools" uninstall --help
+    assert_success
+    assert_output --partial "Usage: server-tools uninstall"
+}
+
+@test "install rejects an unknown argument before dispatching (#51)" {
+    run bash "${PROJECT_ROOT}/bin/server-tools" install --bogus
+    assert_failure
+    assert_output --partial "Unknown option"
+}

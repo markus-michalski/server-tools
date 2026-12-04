@@ -21,7 +21,7 @@ setup() {
     detect_php_versions() { echo "8.3"; }
     create_vhost() { echo "create domain=$1 php=$3 no_welcome=$5"; }
     harden_domain_dirs() { echo "harden $1"; }
-    harden_all_domains() { echo "harden all"; }
+    harden_all_domains() { echo "harden all dry_run=${1-unset}"; }
 }
 
 teardown() {
@@ -53,7 +53,7 @@ teardown() {
     CHOICES=(10 11)
     run vhost_menu <<<""
     assert_success
-    assert_output "harden all"
+    assert_output "harden all dry_run=false"
 }
 
 @test "vhost menu delete keeps the site files by default (issue #34)" {

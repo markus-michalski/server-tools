@@ -877,6 +877,13 @@ EOF
     done
 }
 
+@test "an empty command word never counts as a help request (#51)" {
+    [[ "$EUID" -ne 0 ]] || skip "checks the non-root path"
+    run bash "${PROJECT_ROOT}/bin/server-tools" "" x -h
+    assert_failure
+    assert_output --partial "must be run as root"
+}
+
 @test "--help of an action needs neither root nor dependencies (#51)" {
     [[ "$EUID" -ne 0 ]] || skip "checks the non-root path"
     local args

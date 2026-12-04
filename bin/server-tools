@@ -111,12 +111,14 @@ set -- "${args[@]+"${args[@]}"}"
 # --help`): a later `-h` may be the value of an option, and the action must then
 # run with the normal checks.
 wants_help=false
-case "${2:-}" in
-    --help | -h) wants_help=true ;;
-esac
-case "${3:-}" in
-    --help | -h) wants_help=true ;;
-esac
+if [[ -n "${1:-}" ]]; then
+    case "${2:-}" in
+        --help | -h) wants_help=true ;;
+    esac
+    case "${3:-}" in
+        --help | -h) wants_help=true ;;
+    esac
+fi
 
 # preflight [scope]: root, configuration and (with a scope) dependency checks of
 # a command group; skipped when the help text is asked for

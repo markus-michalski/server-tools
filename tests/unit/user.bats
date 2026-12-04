@@ -758,6 +758,19 @@ _password_mocks() {
     assert_file_not_exists "${ST_CREDENTIAL_DIR}/dev1.user.txt.new"
 }
 
+@test "set_user_password reports an unrecoverable password when the final move fails (#44)" {
+    _password_mocks
+    # safe_write_file moves too: only the final move onto the stored file fails
+    mv() {
+        [[ "${*: -1}" == *"/dev1.user.txt" ]] && return 1
+        command mv "$@"
+    }
+    run set_user_password "dev1"
+    assert_failure
+    assert_output --partial "not recoverable"
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/dev1.user.txt.new"
+}
+
 @test "set_user_password leaves no temporary file after a successful run (#44)" {
     _password_mocks
     run set_user_password "dev1"

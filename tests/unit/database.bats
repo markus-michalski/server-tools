@@ -449,6 +449,57 @@ mock_mysql() {
     refute_output --partial "granted to user"
 }
 
+# --- create_database and an already-existing user (issue #41) ---
+
+@test "create_database refuses an existing user instead of storing a password that will not work (#41)" {
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    # user_exists -> true (COUNT 1); db_exists -> false (USE fails)
+    mock_mysql '
+        echo "$*" >>"$MYSQL_LOG"
+        for arg in "$@"; do
+            [[ "$arg" == "USE "* ]] && exit 1
+            [[ "$arg" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 1; exit 0; }
+        done
+        exit 0
+    '
+    load_mysql_credentials
+    run create_database "shopdb" "existinguser" "secret-password-123"
+    assert_failure
+    assert_output --partial "already exists"
+    assert_output --partial "create-for-user"
+    # No credential file with the unusable password must be written
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/shopdb.txt"
+    # Nothing must have been created
+    run grep -c "CREATE USER" "$MYSQL_LOG"
+    assert_output "0"
+    run grep -c "CREATE DATABASE" "$MYSQL_LOG"
+    assert_output "0"
+}
+
+@test "create_database rolls back the new database and user when granting fails (#41)" {
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    # user_exists -> false (COUNT 0); db_exists -> false (USE fails); GRANT fails
+    mock_mysql '
+        echo "$*" >>"$MYSQL_LOG"
+        for arg in "$@"; do
+            [[ "$arg" == "USE "* ]] && exit 1
+            [[ "$arg" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 0; exit 0; }
+            [[ "$arg" == *"GRANT ALL"* ]] && { echo "ERROR 1045: grant failed"; exit 1; }
+        done
+        exit 0
+    '
+    load_mysql_credentials
+    run create_database "shopdb" "newuser" "secret-password-123"
+    assert_failure
+    # The freshly created user and database must both be dropped again
+    run grep -c "DROP USER" "$MYSQL_LOG"
+    assert_output "1"
+    run grep -c "DROP DATABASE" "$MYSQL_LOG"
+    assert_output "1"
+    # No credentials must be left behind
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/shopdb.txt"
+}
+
 # --- SQL failures propagate (issue #57) ---
 
 # mysql mock: logs every statement, answers user lookups, fails on the statement

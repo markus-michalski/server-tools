@@ -105,7 +105,11 @@ create_db_only() {
     mysql_cmd "CREATE DATABASE \`${escaped}\` CHARACTER SET ${charset} COLLATE ${collation}"
 }
 
-# Create a MySQL user (no database, no grants)
+# Create a MySQL user (no database, no grants).
+# Plain CREATE USER, not CREATE USER IF NOT EXISTS: for an existing user the
+# IF NOT EXISTS form succeeds as a no-op and keeps the user's current password,
+# so a caller that generated a fresh password would store and print one that
+# does not work. Failing here lets the caller roll back instead.
 create_user_only() {
     local username="$1"
     local password="$2"
@@ -115,7 +119,7 @@ create_user_only() {
     escaped_user=$(mysql_escape "$username")
     escaped_pass=$(mysql_escape "$password")
 
-    mysql_cmd "CREATE USER IF NOT EXISTS '${escaped_user}'@'${host}' IDENTIFIED BY '${escaped_pass}'"
+    mysql_cmd "CREATE USER '${escaped_user}'@'${host}' IDENTIFIED BY '${escaped_pass}'"
 }
 
 # Earlier versions granted on the plain database name. For a name with "_" or
@@ -494,6 +498,17 @@ create_database() {
     # Load credentials
     load_mysql_credentials || return 1
 
+    # Refuse an existing user: this operation creates a dedicated user and would
+    # store/print the freshly generated password, but CREATE USER cannot change
+    # the password of a user that already exists — the stored credentials would
+    # not work. Changing it with ALTER USER would silently break every other
+    # database the same account already serves, so point the caller at the
+    # command meant for an existing user instead.
+    if user_exists "$username"; then
+        log_error "User '$username' already exists. Use 'db create-for-user --name $db_name --user $username' to create a database for an existing user, or choose a different username."
+        return 1
+    fi
+
     # Execute building blocks
     log_info "Creating database '$db_name' with user '$username'..."
 
@@ -503,7 +518,12 @@ create_database() {
         drop_db_only "$db_name"
         return 1
     }
-    grant_privileges "$db_name" "$username" || return 1
+    grant_privileges "$db_name" "$username" || {
+        # Rollback: drop the user and database we just created
+        drop_user_only "$username"
+        drop_db_only "$db_name"
+        return 1
+    }
     if ! save_credentials "$db_name" "$username" "$password"; then
         log_error "Database '$db_name' and user '$username' were created, but the credentials could not be saved and the password was not stored. Reset it with: ALTER USER '$username'@'localhost' IDENTIFIED BY '<new password>'"
         [[ -t 1 ]] && echo "  Password:    $password"

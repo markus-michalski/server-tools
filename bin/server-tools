@@ -132,7 +132,7 @@ case "${1:-}" in
     db | database)
         check_root
         load_config
-        check_dependencies
+        check_dependencies database
         if ! mysql_available; then
             die "Database commands require a MySQL/MariaDB client (mysql or mariadb) and dump tool (mysqldump or mariadb-dump). Install with: apt-get install mariadb-client"
         fi
@@ -169,14 +169,14 @@ case "${1:-}" in
     firewall | fw)
         check_root
         load_config
-        check_dependencies
+        check_dependencies host
         shift
         cli_firewall "$@"
         ;;
     fail2ban | f2b)
         check_root
         load_config
-        check_dependencies
+        check_dependencies host
         shift
         cli_fail2ban "$@"
         ;;

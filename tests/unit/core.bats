@@ -157,3 +157,60 @@ teardown() {
     PATH="${TEST_TMPDIR}/bin" run mysqldump_bin
     assert_output "mariadb-dump"
 }
+
+# --- issue #54: check only what the chosen command needs ---
+
+# Pretend that exactly the given commands are installed
+_only_commands() {
+    _installed=" $* "
+    command_exists() { [[ "$_installed" == *" $1 "* ]]; }
+}
+
+@test "check_dependencies database does not need a webserver or systemctl (#54)" {
+    _only_commands openssl gzip realpath
+    run check_dependencies database
+    assert_success
+}
+
+@test "check_dependencies database still names a missing gzip (#54)" {
+    _only_commands openssl realpath
+    run check_dependencies database
+    assert_failure
+    assert_output --partial "gzip"
+}
+
+@test "check_dependencies host does not need a webserver but needs systemctl (#54)" {
+    _only_commands openssl gzip systemctl realpath
+    run check_dependencies host
+    assert_success
+    _only_commands openssl gzip realpath
+    run check_dependencies host
+    assert_failure
+    assert_output --partial "systemctl"
+}
+
+@test "check_dependencies without a scope still requires the webserver binary (#54)" {
+    _only_commands openssl gzip systemctl realpath
+    run check_dependencies
+    assert_failure
+    assert_output --partial "apache2ctl"
+    ST_WEBSERVER=nginx run check_dependencies
+    assert_failure
+    assert_output --partial "nginx"
+}
+
+@test "check_dependencies rejects an unknown scope (#54)" {
+    run check_dependencies bogus
+    assert_failure
+    assert_output --partial "scope"
+}
+
+@test "db, firewall and fail2ban dispatch with a scope that skips the webserver binary (#54)" {
+    local bin="${PROJECT_ROOT}/bin/server-tools"
+    run grep -A8 -E '^    db \| database\)' "$bin"
+    assert_output --partial "check_dependencies database"
+    run grep -A6 -E '^    firewall \| fw\)' "$bin"
+    assert_output --partial "check_dependencies host"
+    run grep -A6 -E '^    fail2ban \| f2b\)' "$bin"
+    assert_output --partial "check_dependencies host"
+}

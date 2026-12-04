@@ -342,9 +342,25 @@ export_to_file() {
         return 1
     fi
 
+    # The default backup directory is created on first use (like dump_database
+    # does); any other missing directory is reported, never created
+    local output_dir
+    output_dir=$(dirname "$output_file")
+    if [[ ! -d "$output_dir" ]]; then
+        if [[ "$output_dir" == "${ST_DB_BACKUP_DIR%/}" ]]; then
+            if ! mkdir -p -- "$output_dir" || ! chmod 700 -- "$output_dir"; then
+                log_error "Cannot create backup directory: $output_dir"
+                return 1
+            fi
+        elif [[ ! -e "$output_dir" && ! -L "$output_dir" ]]; then
+            log_error "Output directory does not exist: $output_dir"
+            return 1
+        fi
+    fi
+
     # The dump is written as root: never into a directory another user can
     # change, never over an existing file, and never through a symlink
-    require_root_controlled_path "$(dirname "$output_file")" || return 1
+    require_root_controlled_path "$output_dir" || return 1
     if [[ -e "$output_file" || -L "$output_file" ]]; then
         log_error "Output file already exists: $output_file"
         return 1

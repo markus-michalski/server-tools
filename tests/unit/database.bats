@@ -1095,3 +1095,30 @@ _restore_recorder() {
     run cmp "${TEST_TMPDIR}/d.sql" "${TEST_TMPDIR}/mysql.stdin"
     assert_success
 }
+
+# --- #42: export into a backup directory that does not exist yet ---
+
+@test "export_to_file creates a missing default backup directory with mode 700 (#42)" {
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    ST_DB_BACKUP_DIR="${TEST_TMPDIR}/fresh/backups"
+    run export_to_file "mydb" "${ST_DB_BACKUP_DIR}/mydb_export.sql.gz"
+    assert_success
+    [[ -d "$ST_DB_BACKUP_DIR" ]]
+    run stat -c '%a' "$ST_DB_BACKUP_DIR"
+    assert_output "700"
+    run gzip -dc "${ST_DB_BACKUP_DIR}/mydb_export.sql.gz"
+    assert_output "data"
+}
+
+@test "export_to_file names a missing custom output directory instead of creating it (#42)" {
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    ST_DB_BACKUP_DIR="${TEST_TMPDIR}/backups"
+    run export_to_file "mydb" "${TEST_TMPDIR}/elsewhere/out.sql"
+    assert_failure
+    assert_output --partial "does not exist"
+    [[ ! -e "${TEST_TMPDIR}/elsewhere" ]]
+}

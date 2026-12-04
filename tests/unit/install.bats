@@ -35,6 +35,37 @@ setup() {
     mkdir -p "$_WEB_ROOT" "$_LOGROTATE_DIR"
 }
 
+@test "install_tools refuses a config directory that is a symlink (#65)" {
+    mkdir -p "${TEST_TMPDIR}/elsewhere"
+    ln -s "${TEST_TMPDIR}/elsewhere" "${TEST_TMPDIR}/etc"
+    [[ -L "${TEST_TMPDIR}/etc" ]] || skip "filesystem has no symlink support"
+    run install_tools
+    assert_failure
+    assert_output --partial "config directory"
+    assert_not_exists "${TEST_TMPDIR}/elsewhere/config"
+}
+
+@test "install_tools refuses a credential directory that is a symlink (#65)" {
+    mkdir -p "${TEST_TMPDIR}/elsewhere"
+    ln -s "${TEST_TMPDIR}/elsewhere" "${ST_CREDENTIAL_DIR}"
+    [[ -L "${ST_CREDENTIAL_DIR}" ]] || skip "filesystem has no symlink support"
+    run install_tools
+    assert_failure
+    assert_output --partial "symlink"
+    assert_output --partial "${ST_CREDENTIAL_DIR}"
+    assert_not_exists "${ST_BIN_DIR}/server-tools"
+}
+
+@test "install_tools refuses a backup directory that is a symlink (#65)" {
+    mkdir -p "${TEST_TMPDIR}/elsewhere"
+    ln -s "${TEST_TMPDIR}/elsewhere" "${ST_BACKUP_DIR}"
+    [[ -L "${ST_BACKUP_DIR}" ]] || skip "filesystem has no symlink support"
+    run install_tools
+    assert_failure
+    assert_output --partial "${ST_BACKUP_DIR}"
+    assert_not_exists "${ST_BIN_DIR}/server-tools"
+}
+
 @test "install_tools points to vhost harden when a domain uses the old logrotate config" {
     echo "    create 640 www-data www-data" >"${_LOGROTATE_DIR}/vhost-example.com"
     run install_tools

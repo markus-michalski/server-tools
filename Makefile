@@ -37,7 +37,7 @@ test-verbose: setup-tests ## Run BATS tests with verbose output
 	bats --trace tests/unit/*.bats
 
 lint: ## Run ShellCheck on all scripts
-	@command -v shellcheck >/dev/null 2>&1 || { echo "shellcheck not found. Install: apt install shellcheck"; exit 1; }
+	@command -v shellcheck >/dev/null 2>&1 || { echo "shellcheck not found. Install ShellCheck 0.10.0 (same as CI): https://github.com/koalaman/shellcheck/releases/tag/v0.10.0"; exit 1; }
 	shellcheck --color=auto -x bin/server-tools lib/*.sh lib/webserver/*.sh
 	@echo "ShellCheck passed"
 

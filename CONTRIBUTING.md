@@ -13,8 +13,8 @@ make test           # Run tests
 
 - **Shell:** Bash 4.4+, `set -euo pipefail` at entry point only
 - **Indentation:** 4 spaces (see `.editorconfig`)
-- **Linting:** ShellCheck (`make lint`)
-- **Formatting:** shfmt with 4-space indent (`make format`)
+- **Linting:** ShellCheck 0.10.0, the version CI uses (`make lint`)
+- **Formatting:** shfmt 3.10.0 with 4-space indent (`make format`)
 - **Comments:** English
 
 ## Architecture

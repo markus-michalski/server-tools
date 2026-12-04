@@ -658,3 +658,49 @@ userdel"
     assert_output --partial "NOT removed"
     [[ "$(grep -c '^userdel$' "${TEST_TMPDIR}/order")" == "0" ]]
 }
+
+# --- set_user_password: generated password must be recoverable (#44) ---------
+
+_password_mocks() {
+    export ST_CREDENTIAL_DIR="${TEST_TMPDIR}/credentials"
+    export ST_CREDENTIAL_FILE_PERMISSIONS=600
+    linux_user_exists() { return 0; }
+    chpasswd() { cat >/dev/null; }
+    generate_password() { echo "GeneratedSecret123"; }
+}
+
+@test "set_user_password stores a generated password in a root-only credential file (#44)" {
+    _password_mocks
+    run set_user_password "dev1"
+    assert_success
+
+    local cred_file="${ST_CREDENTIAL_DIR}/user-dev1.txt"
+    assert_file_exists "$cred_file"
+    run cat "$cred_file"
+    assert_output --partial "Username: dev1"
+    assert_output --partial "Password: GeneratedSecret123"
+}
+
+@test "set_user_password writes the credential file with mode 600 (#44)" {
+    _password_mocks
+    set_user_password "dev1"
+
+    local perms
+    perms=$(stat -c '%a' "${ST_CREDENTIAL_DIR}/user-dev1.txt")
+    assert_equal "$perms" "600"
+}
+
+@test "set_user_password does not store a credential file for a supplied password (#44)" {
+    _password_mocks
+    run set_user_password "dev1" "ExplicitPass123"
+    assert_success
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/user-dev1.txt"
+}
+
+@test "set_user_password fails and reports it when the generated password cannot be saved (#44)" {
+    _password_mocks
+    safe_write_file() { return 1; }
+    run set_user_password "dev1"
+    assert_failure
+    assert_output --partial "could not be saved"
+}

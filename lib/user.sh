@@ -560,10 +560,41 @@ printf "%s\n" "$1" >>"$2" && chmod 600 "$2"'
     log_info "SSH key added for '$username'"
 }
 
+# Persist a generated user password to a root-only credential file so that
+# non-interactive callers (cron, ssh without a tty, redirected output) can
+# recover it. Mirrors how database credentials are stored (safe_write_file,
+# mode ST_CREDENTIAL_FILE_PERMISSIONS, default 600).
+save_user_password_credentials() {
+    local username="$1"
+    local password="$2"
+    local credentials_file="${ST_CREDENTIAL_DIR}/user-${username}.txt"
+
+    # Ensure credential directory exists with strict permissions
+    if [[ ! -d "$ST_CREDENTIAL_DIR" ]]; then
+        local old_umask
+        old_umask=$(umask)
+        umask 077
+        mkdir -p "$ST_CREDENTIAL_DIR"
+        umask "$old_umask"
+    fi
+
+    local content
+    content="# Login credentials for system user: ${username}
+# Created: $(date '+%Y-%m-%d %H:%M:%S')
+# =========================================
+
+Username: ${username}
+Password: ${password}
+"
+
+    safe_write_file "$credentials_file" "$content" "$ST_CREDENTIAL_FILE_PERMISSIONS"
+}
+
 # Set or generate password for a domain user
 set_user_password() {
     local username="$1"
     local password="${2:-}"
+    local generated=false
 
     validate_input "$username" "linux_username" || return 1
 
@@ -574,6 +605,7 @@ set_user_password() {
 
     if [[ -z "$password" ]]; then
         password=$(generate_password "")
+        generated=true
         log_info "Generated secure password (${ST_PASSWORD_LENGTH} chars)"
     else
         validate_input "$password" "password" || return 1
@@ -592,6 +624,17 @@ set_user_password() {
 
     audit_log "INFO" "Password set for domain user: $username"
     log_info "Password set for '$username'"
+
+    # A generated password is shown only on a terminal; in non-interactive use
+    # (cron, ssh without a tty, redirected output) it would otherwise be lost.
+    # Persist it to a root-only credential file so it stays recoverable.
+    if [[ "$generated" == true ]]; then
+        if ! save_user_password_credentials "$username" "$password"; then
+            log_error "Password for '$username' was set, but the generated password could not be saved and is not recoverable. Reset it with: passwd $username"
+            return 1
+        fi
+        log_info "Credentials saved: ${ST_CREDENTIAL_DIR}/user-${username}.txt"
+    fi
 
     # Only show password on terminal (not in pipes/scripts)
     if [[ -t 1 ]]; then

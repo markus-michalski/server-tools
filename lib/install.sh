@@ -128,7 +128,7 @@ install_tools() {
 
 # Defaults
 #ST_DEFAULT_PHP_VERSION="8.3"
-#ST_CERTBOT_EMAIL="admin@example.com"
+#ST_CERTBOT_EMAIL="" # empty: certbot uses webmaster@<domain>
 
 # Passwords
 #ST_PASSWORD_LENGTH=25

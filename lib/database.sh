@@ -348,7 +348,10 @@ export_to_file() {
     output_dir=$(dirname "$output_file")
     if [[ ! -d "$output_dir" ]]; then
         if [[ "$output_dir" == "${ST_DB_BACKUP_DIR%/}" ]]; then
-            if ! mkdir -p -- "$output_dir" || ! chmod 700 -- "$output_dir"; then
+            # The parent is checked first: nothing is created below a directory
+            # another user can change. umask 077 leaves no window before the mode is set.
+            require_root_controlled_path "$(dirname "$output_dir")" || return 1
+            if ! (umask 077 && mkdir -p -- "$output_dir") || ! chmod 700 -- "$output_dir"; then
                 log_error "Cannot create backup directory: $output_dir"
                 return 1
             fi
@@ -505,8 +508,13 @@ create_database() {
 
     # Auto-generate password if empty
     if [[ -z "$password" ]]; then
-        password=$(generate_password "") # uses default length
-        log_info "Generated secure password (${ST_PASSWORD_LENGTH} chars)"
+        # The menu calls this function with errexit off, so a failed generation
+        # must be caught here: an empty password would otherwise be set
+        if ! password=$(generate_password "") || [[ -z "$password" ]]; then # default length
+            log_error "Password generation failed. Nothing was changed."
+            return 1
+        fi
+        log_info "Generated secure password (${#password} chars)"
     else
         validate_input "$password" "password" || return 1
     fi
@@ -531,13 +539,13 @@ create_database() {
     create_db_only "$db_name" || return 1
     create_user_only "$username" "$password" || {
         # Rollback: drop the database we just created
-        drop_db_only "$db_name"
+        drop_db_only "$db_name" || log_error "Rollback failed: could not drop database '$db_name'. Remove it by hand."
         return 1
     }
     grant_privileges "$db_name" "$username" || {
         # Rollback: drop the user and database we just created
-        drop_user_only "$username"
-        drop_db_only "$db_name"
+        drop_user_only "$username" || log_error "Rollback failed: could not drop user '$username'. Remove it by hand."
+        drop_db_only "$db_name" || log_error "Rollback failed: could not drop database '$db_name'. Remove it by hand."
         return 1
     }
     if ! save_credentials "$db_name" "$username" "$password"; then

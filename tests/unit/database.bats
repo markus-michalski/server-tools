@@ -500,6 +500,81 @@ mock_mysql() {
     assert_file_not_exists "${ST_CREDENTIAL_DIR}/shopdb.txt"
 }
 
+@test "create_user_only uses a plain CREATE USER, never IF NOT EXISTS (#41)" {
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    mock_mysql '
+        echo "$*" >>"$MYSQL_LOG"
+        cat >>"$MYSQL_LOG"
+        exit 0
+    '
+    load_mysql_credentials
+    run create_user_only "newuser" "password123"
+    assert_success
+    run grep -c "CREATE USER" "$MYSQL_LOG"
+    assert_output "1"
+    run grep -c "IF NOT EXISTS" "$MYSQL_LOG"
+    assert_output "0"
+}
+
+@test "create_database drops the new database when the user appears meanwhile and CREATE USER fails (#41)" {
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    # user_exists -> false, but CREATE USER fails (user created by someone else in between)
+    mock_mysql '
+        query=$(cat)
+        all="$* $query"
+        echo "$all" >>"$MYSQL_LOG"
+        for arg in "$@"; do
+            [[ "$arg" == "USE "* ]] && exit 1
+        done
+        [[ "$all" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 0; exit 0; }
+        [[ "$all" == *"CREATE USER"* ]] && { echo "ERROR 1396: exists"; exit 1; }
+        exit 0
+    '
+    load_mysql_credentials
+    run create_database "shopdb" "racyuser" "secret-password-123"
+    assert_failure
+    run grep -c "DROP DATABASE" "$MYSQL_LOG"
+    assert_output "1"
+    # The user was not created by us, so it must not be dropped
+    run grep -c "DROP USER" "$MYSQL_LOG"
+    assert_output "0"
+}
+
+@test "create_database says so when the rollback after a failed grant fails too (#41)" {
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    mock_mysql '
+        query=$(cat)
+        all="$* $query"
+        echo "$all" >>"$MYSQL_LOG"
+        for arg in "$@"; do
+            [[ "$arg" == "USE "* ]] && exit 1
+        done
+        [[ "$all" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 0; exit 0; }
+        [[ "$all" == *"GRANT ALL"* ]] && exit 1
+        [[ "$all" == *"DROP USER"* || "$all" == *"DROP DATABASE"* ]] && exit 1
+        exit 0
+    '
+    load_mysql_credentials
+    run create_database "shopdb" "newuser" "secret-password-123"
+    assert_failure
+    assert_output --partial "Rollback failed: could not drop user 'newuser'"
+    assert_output --partial "Rollback failed: could not drop database 'shopdb'"
+}
+
+@test "create_database stops when the password cannot be generated, also with errexit off (#43)" {
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    mock_mysql 'echo "$*" >>"$MYSQL_LOG"; cat >>"$MYSQL_LOG"; exit 0'
+    load_mysql_credentials
+    generate_password() { return 1; }
+    local rc=0
+    create_database "shopdb" "newuser" 2>"${TEST_TMPDIR}/err" || rc=$?
+    assert_equal "$rc" "1"
+    run grep -c "Password generation failed" "${TEST_TMPDIR}/err"
+    assert_output "1"
+    [[ ! -s "$MYSQL_LOG" ]] || { run grep -c "CREATE" "$MYSQL_LOG"; assert_output "0"; }
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/shopdb.txt"
+}
+
 # --- SQL failures propagate (issue #57) ---
 
 # mysql mock: logs every statement, answers user lookups, fails on the statement
@@ -1110,6 +1185,30 @@ _restore_recorder() {
     assert_output "700"
     run gzip -dc "${ST_DB_BACKUP_DIR}/mydb_export.sql.gz"
     assert_output "data"
+}
+
+@test "export_to_file checks the parent directory before creating the default backup directory (#42)" {
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 1; }
+    ST_DB_BACKUP_DIR="${TEST_TMPDIR}/fresh/backups"
+    run export_to_file "mydb" "${ST_DB_BACKUP_DIR}/mydb_export.sql.gz"
+    assert_failure
+    [[ ! -e "$ST_DB_BACKUP_DIR" ]]
+}
+
+@test "export_to_file reports a default backup directory that cannot be created (#42)" {
+    [[ "$EUID" -ne 0 ]] || skip "root can create directories anywhere"
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    mkdir -p "${TEST_TMPDIR}/readonly"
+    chmod 500 "${TEST_TMPDIR}/readonly"
+    ST_DB_BACKUP_DIR="${TEST_TMPDIR}/readonly/backups"
+    run export_to_file "mydb" "${ST_DB_BACKUP_DIR}/mydb_export.sql.gz"
+    chmod 700 "${TEST_TMPDIR}/readonly"
+    assert_failure
+    assert_output --partial "Cannot create backup directory"
 }
 
 @test "export_to_file names a missing custom output directory instead of creating it (#42)" {

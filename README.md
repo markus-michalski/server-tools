@@ -111,7 +111,7 @@ Key settings:
 
 | Variable | Default | Description |
 |---|---|---|
-| `ST_CREDENTIAL_DIR` | `/root/db-credentials` | Database credential file storage |
+| `ST_CREDENTIAL_DIR` | `/root/db-credentials` | Credential file storage (databases, generated user passwords) |
 | `ST_DEFAULT_PHP_VERSION` | `8.3` | Default PHP version for new vHosts |
 | `ST_CERTBOT_EMAIL` | empty (falls back to `webmaster@<domain>`) | Default email for Let's Encrypt |
 | `ST_PASSWORD_LENGTH` | `25` | Generated password length |
@@ -245,6 +245,8 @@ When creating databases, credential files are saved to `ST_CREDENTIAL_DIR` (defa
 - MySQL CLI connection command
 - PDO DSN
 - Symfony `DATABASE_URL`
+
+`user set-password` without `--password` stores the generated password in `<username>.user.txt` in the same directory. Setting a password explicitly or deleting the user removes that file.
 
 ## Security
 

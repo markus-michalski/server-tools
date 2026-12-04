@@ -101,10 +101,16 @@ database_menu() {
                 read -r -s -p "Password (empty for auto-generated): " db_pass
                 echo
                 if [[ -z "$db_pass" ]]; then
-                    db_pass=$(generate_password "")
-                    log_info "Secure password generated"
+                    if db_pass=$(generate_password "") && [[ -n "$db_pass" ]]; then
+                        log_info "Secure password generated"
+                    else
+                        log_error "Password generation failed. Nothing was changed."
+                        db_pass=""
+                    fi
                 fi
-                create_database "$db_name" "$db_user" "$db_pass" || true
+                if [[ -n "$db_pass" ]]; then
+                    create_database "$db_name" "$db_user" "$db_pass" || true
+                fi
                 press_enter
                 ;;
             2)

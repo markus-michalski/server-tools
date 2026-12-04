@@ -212,6 +212,12 @@ teardown() {
     [[ "$pw" =~ ^[A-Za-z0-9]{64}$ ]]
 }
 
+@test "generate_password also returns a length above the configured maximum (#43)" {
+    local pw
+    pw=$(generate_password 100)
+    [[ ${#pw} -eq 100 ]]
+}
+
 @test "generate_password fails when openssl fails" {
     openssl() { return 1; }
     run generate_password 20

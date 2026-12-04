@@ -401,7 +401,7 @@ cli_vhost() {
 
     case "$action" in
         create)
-            local usage="--domain <domain> [--type php|proxy] [--php <version>] [--backend <url>] [--websocket] [--preserve-host on|off] [--no-welcome] [--force]"
+            local usage="--domain <domain> [--type php|proxy] [--php <version>] [--aliases <a,b>] [--docroot <path>] [--backend <url>] [--websocket] [--preserve-host on|off] [--no-welcome] [--force]"
             local domain="" php="" aliases="" docroot="" vhost_type="php"
             local backend="" websocket="false" preserve_host="$ST_PROXY_PRESERVE_HOST"
             local no_welcome="false" force="false"

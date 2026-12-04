@@ -674,7 +674,7 @@ _password_mocks() {
     run set_user_password "dev1"
     assert_success
 
-    local cred_file="${ST_CREDENTIAL_DIR}/user-dev1.txt"
+    local cred_file="${ST_CREDENTIAL_DIR}/dev1.user.txt"
     assert_file_exists "$cred_file"
     run cat "$cred_file"
     assert_output --partial "Username: dev1"
@@ -686,23 +686,111 @@ _password_mocks() {
     set_user_password "dev1"
 
     local perms
-    perms=$(stat -c '%a' "${ST_CREDENTIAL_DIR}/user-dev1.txt")
+    perms=$(stat -c '%a' "${ST_CREDENTIAL_DIR}/dev1.user.txt")
     assert_equal "$perms" "600"
+}
+
+@test "set_user_password creates a missing credential directory with mode 700 (#44)" {
+    _password_mocks
+    run set_user_password "dev1"
+    assert_success
+    local perms
+    perms=$(stat -c '%a' "$ST_CREDENTIAL_DIR")
+    assert_equal "$perms" "700"
+}
+
+@test "set_user_password replaces the credential file on a second run (#44)" {
+    _password_mocks
+    set_user_password "dev1"
+    generate_password() { echo "SecondSecret456"; }
+    run set_user_password "dev1"
+    assert_success
+    run cat "${ST_CREDENTIAL_DIR}/dev1.user.txt"
+    assert_output --partial "Password: SecondSecret456"
+    refute_output --partial "GeneratedSecret123"
 }
 
 @test "set_user_password does not store a credential file for a supplied password (#44)" {
     _password_mocks
     run set_user_password "dev1" "ExplicitPass123"
     assert_success
-    assert_file_not_exists "${ST_CREDENTIAL_DIR}/user-dev1.txt"
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/dev1.user.txt"
 }
 
-@test "set_user_password fails and reports it when the generated password cannot be saved (#44)" {
+@test "set_user_password removes the outdated credential file when a password is supplied (#44)" {
     _password_mocks
+    set_user_password "dev1"
+    assert_file_exists "${ST_CREDENTIAL_DIR}/dev1.user.txt"
+    run set_user_password "dev1" "ExplicitPass123"
+    assert_success
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/dev1.user.txt"
+}
+
+@test "set_user_password fails without changing the account when the generated password cannot be saved (#44)" {
+    _password_mocks
+    chpasswd() { echo called >"${TEST_TMPDIR}/chpasswd_called"; cat >/dev/null; }
     safe_write_file() { return 1; }
     run set_user_password "dev1"
     assert_failure
     assert_output --partial "could not be saved"
+    assert_file_not_exists "${TEST_TMPDIR}/chpasswd_called"
+}
+
+@test "set_user_password removes the stored file when chpasswd fails (#44)" {
+    _password_mocks
+    chpasswd() { cat >/dev/null; return 1; }
+    run set_user_password "dev1"
+    assert_failure
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/dev1.user.txt"
+}
+
+@test "set_user_password does not share a file with a database called user-dev1 (#44)" {
+    _password_mocks
+    mkdir -p "$ST_CREDENTIAL_DIR"
+    echo "database credentials" >"${ST_CREDENTIAL_DIR}/user-dev1.txt"
+    run set_user_password "dev1"
+    assert_success
+    run cat "${ST_CREDENTIAL_DIR}/user-dev1.txt"
+    assert_output "database credentials"
+    assert_file_exists "${ST_CREDENTIAL_DIR}/dev1.user.txt"
+}
+
+@test "set_user_password stops when the password cannot be generated, also with errexit off (#44)" {
+    _password_mocks
+    chpasswd() { echo called >"${TEST_TMPDIR}/chpasswd_called"; cat >/dev/null; }
+    generate_password() { return 1; }
+    # the interactive menu calls it as `set_user_password ... || true`, which
+    # switches errexit off inside the function
+    local rc=0
+    set_user_password "dev1" 2>"${TEST_TMPDIR}/err" || rc=$?
+    assert_equal "$rc" "1"
+    assert_file_not_exists "${TEST_TMPDIR}/chpasswd_called"
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/dev1.user.txt"
+    run grep -c "Password generation failed" "${TEST_TMPDIR}/err"
+    assert_output "1"
+}
+
+@test "delete_domain_user removes the stored credentials of the user (#44)" {
+    _delete_mocks
+    export ST_CREDENTIAL_DIR="${TEST_TMPDIR}/credentials"
+    mkdir -p "$ST_CREDENTIAL_DIR"
+    echo "Password: x" >"${ST_CREDENTIAL_DIR}/devuser.user.txt"
+    echo "database credentials" >"${ST_CREDENTIAL_DIR}/user-devuser.txt"
+    run delete_domain_user "devuser"
+    assert_success
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/devuser.user.txt"
+    assert_file_exists "${ST_CREDENTIAL_DIR}/user-devuser.txt"
+}
+
+@test "delete_domain_user keeps the stored credentials when userdel fails (#44)" {
+    _delete_mocks
+    userdel() { return 1; }
+    export ST_CREDENTIAL_DIR="${TEST_TMPDIR}/credentials"
+    mkdir -p "$ST_CREDENTIAL_DIR"
+    echo "Password: x" >"${ST_CREDENTIAL_DIR}/devuser.user.txt"
+    run delete_domain_user "devuser"
+    assert_failure
+    assert_file_exists "${ST_CREDENTIAL_DIR}/devuser.user.txt"
 }
 
 @test "generate_user_info prints the SSH key count once when there are no keys (#50)" {

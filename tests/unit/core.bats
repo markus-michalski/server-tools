@@ -205,12 +205,28 @@ _only_commands() {
     assert_output --partial "scope"
 }
 
-@test "db, firewall and fail2ban dispatch with a scope that skips the webserver binary (#54)" {
-    local bin="${PROJECT_ROOT}/bin/server-tools"
-    run grep -A8 -E '^    db \| database\)' "$bin"
-    assert_output --partial "check_dependencies database"
-    run grep -A6 -E '^    firewall \| fw\)' "$bin"
-    assert_output --partial "check_dependencies host"
-    run grep -A6 -E '^    fail2ban \| f2b\)' "$bin"
-    assert_output --partial "check_dependencies host"
+# The preflight scope that bin/server-tools uses for a command group
+_dispatch_preflight() {
+    awk -v hdr="    $1)" '$0 == hdr { found = 1; next }
+        found && /^        ;;$/ { exit }
+        found && /^        preflight/ { sub(/^ +/, ""); print; exit }' "${PROJECT_ROOT}/bin/server-tools"
+}
+
+@test "each command group runs the preflight with the scope it needs (#54)" {
+    local group expected
+    while IFS='#' read -r group expected; do
+        run _dispatch_preflight "$group"
+        [[ "$output" == "$expected" ]] || { echo "$group: expected '$expected', got '$output'" >&2; false; }
+    done <<'EOF'
+db | database#preflight database
+vhost#preflight webserver
+user#preflight
+ssl#preflight webserver
+cron#preflight host
+firewall | fw#preflight host
+fail2ban | f2b#preflight host
+logs | log#preflight webserver
+status#preflight webserver
+""#preflight webserver
+EOF
 }

@@ -113,3 +113,10 @@ teardown() {
     refute_output --partial '`admin@example.com`'
     assert_output --partial 'webmaster@<domain>'
 }
+
+@test "the config templates show the real ST_CERTBOT_EMAIL default (#49)" {
+    run grep -n "ST_CERTBOT_EMAIL" "${PROJECT_ROOT}/conf/server-tools.conf.example" "${PROJECT_ROOT}/lib/install.sh"
+    assert_success
+    refute_output --partial "admin@example.com"
+    assert_output --partial 'ST_CERTBOT_EMAIL=""'
+}

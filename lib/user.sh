@@ -273,7 +273,8 @@ generate_user_info() {
     local key_file="${home}/.ssh/authorized_keys"
     if [[ -f "$key_file" ]]; then
         local key_count
-        key_count=$(grep -cE "^(sk-)?(ssh-|ecdsa-)" "$key_file" 2>/dev/null || echo "0")
+        key_count=$(grep -cE "^(sk-)?(ssh-|ecdsa-)" "$key_file" 2>/dev/null || true)
+        key_count="${key_count:-0}"
         echo "  SSH keys:    $key_count"
     else
         echo "  SSH keys:    (no authorized_keys file)"

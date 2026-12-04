@@ -704,3 +704,36 @@ _password_mocks() {
     assert_failure
     assert_output --partial "could not be saved"
 }
+
+@test "generate_user_info prints the SSH key count once when there are no keys (#50)" {
+    mkdir -p "${HOME_DIR}/.ssh"
+    printf '%s\n' "# only a comment" >"${HOME_DIR}/.ssh/authorized_keys"
+    run generate_user_info "dev1"
+    assert_success
+    assert_line "  SSH keys:    0"
+    refute_line "0"
+}
+
+@test "generate_user_info prints 0 once for an empty authorized_keys file (#50)" {
+    mkdir -p "${HOME_DIR}/.ssh"
+    : >"${HOME_DIR}/.ssh/authorized_keys"
+    run generate_user_info "dev1"
+    assert_success
+    assert_line "  SSH keys:    0"
+    refute_line "0"
+}
+
+@test "generate_user_info counts the keys in authorized_keys (#50)" {
+    mkdir -p "${HOME_DIR}/.ssh"
+    printf '%s\n%s\n' "$KEY" "$KEY" >"${HOME_DIR}/.ssh/authorized_keys"
+    run generate_user_info "dev1"
+    assert_success
+    assert_line "  SSH keys:    2"
+    refute_line "0"
+}
+
+@test "generate_user_info reports a missing authorized_keys file without a count (#50)" {
+    run generate_user_info "dev1"
+    assert_success
+    assert_line "  SSH keys:    (no authorized_keys file)"
+}

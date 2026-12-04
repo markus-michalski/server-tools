@@ -866,6 +866,17 @@ EOF
     assert_failure
 }
 
+@test "a -h or --help that is the value of an option does not skip the root check (#51)" {
+    [[ "$EUID" -ne 0 ]] || skip "checks the non-root path"
+    local args parts
+    for args in "logs search --pattern -h" "logs search --pattern --help" "cron add --name t --schedule * --command -h" "user add-key --username x --key -h" "db info --name -h"; do
+        read -ra parts <<<"$args"
+        run bash "${PROJECT_ROOT}/bin/server-tools" "${parts[@]}"
+        assert_failure
+        assert_output --partial "must be run as root"
+    done
+}
+
 @test "--help of an action needs neither root nor dependencies (#51)" {
     [[ "$EUID" -ne 0 ]] || skip "checks the non-root path"
     local args

@@ -106,13 +106,17 @@ while [[ $# -gt 0 ]]; do
 done
 set -- "${args[@]+"${args[@]}"}"
 
-# The help text of an action needs neither root nor a configured host
+# The help text of a command group or action needs neither root nor a configured
+# host. Only the help positions count (`<command> --help`, `<command> <action>
+# --help`): a later `-h` may be the value of an option, and the action must then
+# run with the normal checks.
 wants_help=false
-for arg in "${@:2}"; do
-    case "$arg" in
-        --help | -h) wants_help=true ;;
-    esac
-done
+case "${2:-}" in
+    --help | -h) wants_help=true ;;
+esac
+case "${3:-}" in
+    --help | -h) wants_help=true ;;
+esac
 
 # preflight [scope]: root, configuration and (with a scope) dependency checks of
 # a command group; skipped when the help text is asked for

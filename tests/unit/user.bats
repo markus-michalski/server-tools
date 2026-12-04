@@ -736,12 +736,33 @@ _password_mocks() {
     assert_file_not_exists "${TEST_TMPDIR}/chpasswd_called"
 }
 
-@test "set_user_password removes the stored file when chpasswd fails (#44)" {
+@test "set_user_password leaves no stored file behind when chpasswd fails (#44)" {
     _password_mocks
     chpasswd() { cat >/dev/null; return 1; }
     run set_user_password "dev1"
     assert_failure
     assert_file_not_exists "${ST_CREDENTIAL_DIR}/dev1.user.txt"
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/dev1.user.txt.new"
+}
+
+@test "set_user_password keeps the earlier stored password when chpasswd fails (#44)" {
+    _password_mocks
+    set_user_password "dev1"
+    generate_password() { echo "SecondSecret456"; }
+    chpasswd() { cat >/dev/null; return 1; }
+    run set_user_password "dev1"
+    assert_failure
+    run cat "${ST_CREDENTIAL_DIR}/dev1.user.txt"
+    assert_output --partial "Password: GeneratedSecret123"
+    refute_output --partial "SecondSecret456"
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/dev1.user.txt.new"
+}
+
+@test "set_user_password leaves no temporary file after a successful run (#44)" {
+    _password_mocks
+    run set_user_password "dev1"
+    assert_success
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/dev1.user.txt.new"
 }
 
 @test "set_user_password does not share a file with a database called user-dev1 (#44)" {

@@ -585,8 +585,10 @@ user_credentials_file() {
 save_user_password_credentials() {
     local username="$1"
     local password="$2"
-    local credentials_file
-    credentials_file=$(user_credentials_file "$username")
+    local credentials_file="${3:-}"
+    if [[ -z "$credentials_file" ]]; then
+        credentials_file=$(user_credentials_file "$username")
+    fi
 
     # Ensure credential directory exists with strict permissions
     if [[ ! -d "$ST_CREDENTIAL_DIR" ]]; then
@@ -646,16 +648,21 @@ set_user_password() {
     # A generated password is shown only on a terminal; in non-interactive use
     # (cron, ssh without a tty, redirected output) it would otherwise be lost.
     # Store it in a root-only credential file BEFORE the account is changed, so
-    # a failed write never leaves an account with an unknown password.
+    # a failed write never leaves an account with an unknown password. It is
+    # written next to the final file and only moved into place once chpasswd
+    # worked: a failed chpasswd must not destroy the stored password of the
+    # earlier, still valid one.
+    local pending_file="${credentials_file}.new"
     if [[ "$generated" == true ]]; then
-        if ! save_user_password_credentials "$username" "$password"; then
+        if ! save_user_password_credentials "$username" "$password" "$pending_file"; then
+            rm -f -- "$pending_file"
             log_error "The generated password could not be saved. Nothing was changed."
             return 1
         fi
     fi
 
     if ! echo "${username}:${password}" | chpasswd; then
-        [[ "$generated" == true ]] && rm -f -- "$credentials_file"
+        rm -f -- "$pending_file"
         log_error "Failed to set password for '$username'"
         return 1
     fi
@@ -664,6 +671,11 @@ set_user_password() {
     log_info "Password set for '$username'"
 
     if [[ "$generated" == true ]]; then
+        if ! mv -f -- "$pending_file" "$credentials_file"; then
+            rm -f -- "$pending_file"
+            log_error "Password for '$username' was set, but the generated password could not be saved and is not recoverable. Reset it with: passwd $username"
+            return 1
+        fi
         log_info "Credentials saved: ${credentials_file}"
     elif [[ -e "$credentials_file" ]]; then
         # The stored password is no longer valid

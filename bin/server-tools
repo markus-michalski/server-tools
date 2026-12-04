@@ -61,7 +61,6 @@ OPTIONS:
 GLOBAL FLAGS:
   --yes, -y                 Auto-confirm prompts (replacing a vhost needs --force)
   --allow-no-backup         With --yes: continue a deletion or replacement even if its backup failed
-  --quiet, -q               Reduce output
 
 EXAMPLES:
   server-tools db create --name mydb --user myuser
@@ -97,10 +96,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         --allow-no-backup)
             export ST_ALLOW_NO_BACKUP="true"
-            shift
-            ;;
-        --quiet | -q)
-            export ST_QUIET="true"
             shift
             ;;
         *)

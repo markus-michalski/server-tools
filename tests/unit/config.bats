@@ -93,3 +93,23 @@ teardown() {
     assert_equal "$ST_PASSWORD_LENGTH" "25"
     assert_equal "$ST_AUTO_BACKUP" "true"
 }
+
+# --- issue #49: dead settings and documented defaults ---
+
+@test "ST_DEFAULT_DOCROOT_PATTERN is not defined because nothing reads it (#49)" {
+    run grep -rn "ST_DEFAULT_DOCROOT_PATTERN" "${PROJECT_ROOT}/lib" "${PROJECT_ROOT}/bin" "${PROJECT_ROOT}/README.md" "${PROJECT_ROOT}/conf"
+    assert_failure
+}
+
+@test "ST_MONITORED_SERVICES is not referenced anywhere (#49)" {
+    run grep -rn "ST_MONITORED_SERVICES" "${PROJECT_ROOT}/lib" "${PROJECT_ROOT}/bin" "${PROJECT_ROOT}/tests/unit/cli.bats" "${PROJECT_ROOT}/README.md" "${PROJECT_ROOT}/conf"
+    assert_failure
+}
+
+@test "ST_CERTBOT_EMAIL defaults to empty and the README says so (#49)" {
+    [[ -z "$ST_CERTBOT_EMAIL" ]]
+    run grep -F '| `ST_CERTBOT_EMAIL` |' "${PROJECT_ROOT}/README.md"
+    assert_success
+    refute_output --partial '`admin@example.com`'
+    assert_output --partial 'webmaster@<domain>'
+}

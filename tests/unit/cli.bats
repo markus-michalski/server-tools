@@ -27,7 +27,6 @@ setup() {
     export ST_LOG_LINES=50
     export ST_DNS_PROVIDER=""
     export ST_DNS_CREDENTIALS_FILE=""
-    export ST_MONITORED_SERVICES="apache2 mysql"
     export ST_DEFAULT_CHARSET="utf8mb4"
     export ST_DEFAULT_COLLATION="utf8mb4_unicode_ci"
     mkdir -p "${ST_CREDENTIAL_DIR}" "${ST_BACKUP_DIR}" "${ST_DB_BACKUP_DIR}" "${ST_APACHE_LOG_DIR}" "${ST_NGINX_LOG_DIR}"
@@ -791,4 +790,19 @@ teardown() {
     run bash "${PROJECT_ROOT}/bin/server-tools" install --bogus
     assert_failure
     assert_output --partial "Unknown option"
+}
+
+# --- issue #49: dead settings ---
+
+@test "the dead --quiet flag is gone from the help text and the flag loop (#49)" {
+    run grep -nE -- '--quiet|ST_QUIET' "${PROJECT_ROOT}/bin/server-tools"
+    assert_failure
+}
+
+@test "--quiet is no longer swallowed as a global flag (#49)" {
+    local parse
+    parse=$(sed -n '/^args=()/,/^set -- /p' "${PROJECT_ROOT}/bin/server-tools")
+    run bash -c 'code=$1; unset ST_QUIET; set -- --quiet cron list; eval "$code"; echo "[${ST_QUIET:-unset}] $*"' _ "$parse"
+    assert_success
+    assert_output "[unset] --quiet cron list"
 }

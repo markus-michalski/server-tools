@@ -342,6 +342,9 @@ vhost_menu() {
                 if [[ -n "$domain" ]]; then
                     harden_domain_dirs "$domain" || true
                 else
+                    # Interactive menu always does a real run; harden_all_domains defaults
+                    # $1 (dry_run) to false and must NOT receive the script's "$@" here.
+                    # shellcheck disable=SC2119
                     harden_all_domains || true
                 fi
                 press_enter

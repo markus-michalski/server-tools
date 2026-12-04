@@ -24,6 +24,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Security
 - Nothing yet
 
+## [3.1.0] - 2026-12-04
+
+### Changed
+- update references after repository rename (#68)
+
+### Fixed
+- correct db create, password handling, CLI option parsing and dependency checks (#55) (#75)
+- pin CI ShellCheck to 0.10.0 and resolve SC2119 (#74)
+- harden validators, ACL chown and installer (epic #55, phase 3) (#73)
+- SSL and virtual host fixes (epic #55, phase 4) (#71)
+- harden restore, export, passwords, ACLs and CI (epic #55, phase 3) (#70)
+- prevent data loss and false success messages (epic #55, phase 2) (#69)
+
 ## [3.0.1] - 2026-12-02
 
 ### Fixed
@@ -162,7 +175,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Interactive menu system
 - Single-file architecture
 
-[Unreleased]: https://github.com/markus-michalski/server-tools/compare/v3.0.1...HEAD
+[Unreleased]: https://github.com/markus-michalski/server-tools/compare/v3.1.0...HEAD
 [2.0.0]: https://github.com/markus-michalski/server-tools/releases/tag/v2.0.0
 [2.1.0]: https://github.com/markus-michalski/server-tools/releases/tag/v2.1.0
 [2.1.1]: https://github.com/markus-michalski/server-tools/releases/tag/v2.1.1
@@ -176,3 +189,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 [2.5.1]: https://github.com/markus-michalski/server-tools/releases/tag/v2.5.1
 [3.0.0]: https://github.com/markus-michalski/server-tools/releases/tag/v3.0.0
 [3.0.1]: https://github.com/markus-michalski/server-tools/releases/tag/v3.0.1
+[3.1.0]: https://github.com/markus-michalski/server-tools/releases/tag/v3.1.0

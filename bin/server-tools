@@ -61,7 +61,6 @@ OPTIONS:
 GLOBAL FLAGS:
   --yes, -y                 Auto-confirm prompts (replacing a vhost needs --force)
   --allow-no-backup         With --yes: continue a deletion or replacement even if its backup failed
-  --quiet, -q               Reduce output
 
 EXAMPLES:
   server-tools db create --name mydb --user myuser
@@ -99,10 +98,6 @@ while [[ $# -gt 0 ]]; do
             export ST_ALLOW_NO_BACKUP="true"
             shift
             ;;
-        --quiet | -q)
-            export ST_QUIET="true"
-            shift
-            ;;
         *)
             args+=("$1")
             shift
@@ -111,13 +106,42 @@ while [[ $# -gt 0 ]]; do
 done
 set -- "${args[@]+"${args[@]}"}"
 
+# The help text of a command group or action needs neither root nor a configured
+# host. Only the help positions count (`<command> --help`, `<command> <action>
+# --help`): a later `-h` may be the value of an option, and the action must then
+# run with the normal checks.
+wants_help=false
+if [[ -n "${1:-}" ]]; then
+    case "${2:-}" in
+        --help | -h) wants_help=true ;;
+    esac
+    case "${3:-}" in
+        --help | -h) wants_help=true ;;
+    esac
+fi
+
+# preflight [scope]: root, configuration and (with a scope) dependency checks of
+# a command group; skipped when the help text is asked for
+preflight() {
+    if [[ "$wants_help" == true ]]; then
+        return 0
+    fi
+    check_root
+    load_config
+    if [[ $# -gt 0 ]]; then
+        check_dependencies "$1"
+    fi
+}
+
 case "${1:-}" in
     install)
+        cli_no_options "install" "${@:2}"
         check_root
         load_config
         install_tools
         ;;
     uninstall)
+        cli_no_options "uninstall" "${@:2}"
         check_root
         load_config
         uninstall_tools
@@ -133,74 +157,55 @@ case "${1:-}" in
         show_help
         ;;
     db | database)
-        check_root
-        load_config
-        check_dependencies
-        if ! mysql_available; then
+        preflight database
+        if [[ "$wants_help" != true ]] && ! mysql_available; then
             die "Database commands require a MySQL/MariaDB client (mysql or mariadb) and dump tool (mysqldump or mariadb-dump). Install with: apt-get install mariadb-client"
         fi
         shift
         cli_database "$@"
         ;;
     vhost)
-        check_root
-        load_config
-        check_dependencies
+        preflight webserver
         shift
         cli_vhost "$@"
         ;;
     user)
-        check_root
-        load_config
+        preflight
         shift
         cli_user "$@"
         ;;
     ssl)
-        check_root
-        load_config
-        check_dependencies
+        preflight webserver
         shift
         cli_ssl "$@"
         ;;
     cron)
-        check_root
-        load_config
-        check_dependencies
+        preflight host
         shift
         cli_cron "$@"
         ;;
     firewall | fw)
-        check_root
-        load_config
-        check_dependencies
+        preflight host
         shift
         cli_firewall "$@"
         ;;
     fail2ban | f2b)
-        check_root
-        load_config
-        check_dependencies
+        preflight host
         shift
         cli_fail2ban "$@"
         ;;
     logs | log)
-        check_root
-        load_config
-        check_dependencies
+        preflight webserver
         shift
         cli_logs "$@"
         ;;
     status)
-        check_root
-        load_config
-        check_dependencies
+        preflight webserver
         shift
         cli_status "$@"
         ;;
     "")
-        check_root
-        load_config
-        check_dependencies
+        preflight webserver
         main_menu
         ;;
     *)

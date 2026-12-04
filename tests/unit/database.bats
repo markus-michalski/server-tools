@@ -449,6 +449,132 @@ mock_mysql() {
     refute_output --partial "granted to user"
 }
 
+# --- create_database and an already-existing user (issue #41) ---
+
+@test "create_database refuses an existing user instead of storing a password that will not work (#41)" {
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    # user_exists -> true (COUNT 1); db_exists -> false (USE fails)
+    mock_mysql '
+        echo "$*" >>"$MYSQL_LOG"
+        for arg in "$@"; do
+            [[ "$arg" == "USE "* ]] && exit 1
+            [[ "$arg" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 1; exit 0; }
+        done
+        exit 0
+    '
+    load_mysql_credentials
+    run create_database "shopdb" "existinguser" "secret-password-123"
+    assert_failure
+    assert_output --partial "already exists"
+    assert_output --partial "create-for-user"
+    # No credential file with the unusable password must be written
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/shopdb.txt"
+    # Nothing must have been created
+    run grep -c "CREATE USER" "$MYSQL_LOG"
+    assert_output "0"
+    run grep -c "CREATE DATABASE" "$MYSQL_LOG"
+    assert_output "0"
+}
+
+@test "create_database rolls back the new database and user when granting fails (#41)" {
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    # user_exists -> false (COUNT 0); db_exists -> false (USE fails); GRANT fails
+    mock_mysql '
+        echo "$*" >>"$MYSQL_LOG"
+        for arg in "$@"; do
+            [[ "$arg" == "USE "* ]] && exit 1
+            [[ "$arg" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 0; exit 0; }
+            [[ "$arg" == *"GRANT ALL"* ]] && { echo "ERROR 1045: grant failed"; exit 1; }
+        done
+        exit 0
+    '
+    load_mysql_credentials
+    run create_database "shopdb" "newuser" "secret-password-123"
+    assert_failure
+    # The freshly created user and database must both be dropped again
+    run grep -c "DROP USER" "$MYSQL_LOG"
+    assert_output "1"
+    run grep -c "DROP DATABASE" "$MYSQL_LOG"
+    assert_output "1"
+    # No credentials must be left behind
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/shopdb.txt"
+}
+
+@test "create_user_only uses a plain CREATE USER, never IF NOT EXISTS (#41)" {
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    mock_mysql '
+        echo "$*" >>"$MYSQL_LOG"
+        cat >>"$MYSQL_LOG"
+        exit 0
+    '
+    load_mysql_credentials
+    run create_user_only "newuser" "password123"
+    assert_success
+    run grep -c "CREATE USER" "$MYSQL_LOG"
+    assert_output "1"
+    run grep -c "IF NOT EXISTS" "$MYSQL_LOG"
+    assert_output "0"
+}
+
+@test "create_database drops the new database when the user appears meanwhile and CREATE USER fails (#41)" {
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    # user_exists -> false, but CREATE USER fails (user created by someone else in between)
+    mock_mysql '
+        query=$(cat)
+        all="$* $query"
+        echo "$all" >>"$MYSQL_LOG"
+        for arg in "$@"; do
+            [[ "$arg" == "USE "* ]] && exit 1
+        done
+        [[ "$all" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 0; exit 0; }
+        [[ "$all" == *"CREATE USER"* ]] && { echo "ERROR 1396: exists"; exit 1; }
+        exit 0
+    '
+    load_mysql_credentials
+    run create_database "shopdb" "racyuser" "secret-password-123"
+    assert_failure
+    run grep -c "DROP DATABASE" "$MYSQL_LOG"
+    assert_output "1"
+    # The user was not created by us, so it must not be dropped
+    run grep -c "DROP USER" "$MYSQL_LOG"
+    assert_output "0"
+}
+
+@test "create_database says so when the rollback after a failed grant fails too (#41)" {
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    mock_mysql '
+        query=$(cat)
+        all="$* $query"
+        echo "$all" >>"$MYSQL_LOG"
+        for arg in "$@"; do
+            [[ "$arg" == "USE "* ]] && exit 1
+        done
+        [[ "$all" == *"SELECT COUNT"* ]] && { echo "COUNT(*)"; echo 0; exit 0; }
+        [[ "$all" == *"GRANT ALL"* ]] && exit 1
+        [[ "$all" == *"DROP USER"* || "$all" == *"DROP DATABASE"* ]] && exit 1
+        exit 0
+    '
+    load_mysql_credentials
+    run create_database "shopdb" "newuser" "secret-password-123"
+    assert_failure
+    assert_output --partial "Rollback failed: could not drop user 'newuser'"
+    assert_output --partial "Rollback failed: could not drop database 'shopdb'"
+}
+
+@test "create_database stops when the password cannot be generated, also with errexit off (#43)" {
+    export MYSQL_LOG="${TEST_TMPDIR}/mysql.log"
+    mock_mysql 'echo "$*" >>"$MYSQL_LOG"; cat >>"$MYSQL_LOG"; exit 0'
+    load_mysql_credentials
+    generate_password() { return 1; }
+    local rc=0
+    create_database "shopdb" "newuser" 2>"${TEST_TMPDIR}/err" || rc=$?
+    assert_equal "$rc" "1"
+    run grep -c "Password generation failed" "${TEST_TMPDIR}/err"
+    assert_output "1"
+    [[ ! -s "$MYSQL_LOG" ]] || { run grep -c "CREATE" "$MYSQL_LOG"; assert_output "0"; }
+    assert_file_not_exists "${ST_CREDENTIAL_DIR}/shopdb.txt"
+}
+
 # --- SQL failures propagate (issue #57) ---
 
 # mysql mock: logs every statement, answers user lookups, fails on the statement
@@ -1043,4 +1169,55 @@ _restore_recorder() {
     assert_success
     run cmp "${TEST_TMPDIR}/d.sql" "${TEST_TMPDIR}/mysql.stdin"
     assert_success
+}
+
+# --- #42: export into a backup directory that does not exist yet ---
+
+@test "export_to_file creates a missing default backup directory with mode 700 (#42)" {
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    ST_DB_BACKUP_DIR="${TEST_TMPDIR}/fresh/backups"
+    run export_to_file "mydb" "${ST_DB_BACKUP_DIR}/mydb_export.sql.gz"
+    assert_success
+    [[ -d "$ST_DB_BACKUP_DIR" ]]
+    run stat -c '%a' "$ST_DB_BACKUP_DIR"
+    assert_output "700"
+    run gzip -dc "${ST_DB_BACKUP_DIR}/mydb_export.sql.gz"
+    assert_output "data"
+}
+
+@test "export_to_file checks the parent directory before creating the default backup directory (#42)" {
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 1; }
+    ST_DB_BACKUP_DIR="${TEST_TMPDIR}/fresh/backups"
+    run export_to_file "mydb" "${ST_DB_BACKUP_DIR}/mydb_export.sql.gz"
+    assert_failure
+    [[ ! -e "$ST_DB_BACKUP_DIR" ]]
+}
+
+@test "export_to_file reports a default backup directory that cannot be created (#42)" {
+    [[ "$EUID" -ne 0 ]] || skip "root can create directories anywhere"
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    mkdir -p "${TEST_TMPDIR}/readonly"
+    chmod 500 "${TEST_TMPDIR}/readonly"
+    ST_DB_BACKUP_DIR="${TEST_TMPDIR}/readonly/backups"
+    run export_to_file "mydb" "${ST_DB_BACKUP_DIR}/mydb_export.sql.gz"
+    chmod 700 "${TEST_TMPDIR}/readonly"
+    assert_failure
+    assert_output --partial "Cannot create backup directory"
+}
+
+@test "export_to_file names a missing custom output directory instead of creating it (#42)" {
+    mock_command "mysqldump" 'echo "data"'
+    load_mysql_credentials
+    require_root_controlled_path() { return 0; }
+    ST_DB_BACKUP_DIR="${TEST_TMPDIR}/backups"
+    run export_to_file "mydb" "${TEST_TMPDIR}/elsewhere/out.sql"
+    assert_failure
+    assert_output --partial "does not exist"
+    [[ ! -e "${TEST_TMPDIR}/elsewhere" ]]
 }

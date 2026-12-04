@@ -27,7 +27,6 @@ setup() {
     export ST_LOG_LINES=50
     export ST_DNS_PROVIDER=""
     export ST_DNS_CREDENTIALS_FILE=""
-    export ST_MONITORED_SERVICES="apache2 mysql"
     export ST_DEFAULT_CHARSET="utf8mb4"
     export ST_DEFAULT_COLLATION="utf8mb4_unicode_ci"
     mkdir -p "${ST_CREDENTIAL_DIR}" "${ST_BACKUP_DIR}" "${ST_DB_BACKUP_DIR}" "${ST_APACHE_LOG_DIR}" "${ST_NGINX_LOG_DIR}"
@@ -706,4 +705,207 @@ teardown() {
     assert_failure
     assert_output --partial "no password"
     [[ ! -e "${TEST_TMPDIR}/called" ]]
+}
+
+# =============================================================================
+# PER-ACTION --help, unknown options and missing values (issue #51)
+# =============================================================================
+
+@test "cli_database delete --help exits 0 with usage and does not delete (#51)" {
+    delete_database() { echo "RAN delete"; }
+    delete_database_keep_user() { echo "RAN delete"; }
+    run cli_database delete --help
+    assert_success
+    assert_output --partial "Usage: server-tools db delete"
+    refute_output --partial "RAN delete"
+}
+
+@test "cli_database delete -h exits 0 with usage (#51)" {
+    run cli_database delete -h
+    assert_success
+    assert_output --partial "Usage: server-tools db delete"
+}
+
+@test "cli_database backup-all --help exits 0 with usage and does not back up (#51)" {
+    backup_all_databases() { echo "RAN backup-all"; }
+    run cli_database backup-all --help
+    assert_success
+    assert_output --partial "Usage: server-tools db backup-all"
+    refute_output --partial "RAN backup-all"
+}
+
+@test "cli_cron list --help exits 0 with usage and does not list (#51)" {
+    list_crons() { echo "RAN list"; }
+    run cli_cron list --help
+    assert_success
+    assert_output --partial "Usage: server-tools cron list"
+    refute_output --partial "RAN list"
+}
+
+@test "cli_cron list rejects an unknown option instead of listing (#51)" {
+    list_crons() { echo "RAN list"; }
+    run cli_cron list --bogus
+    assert_failure
+    assert_output --partial "Unknown option"
+    refute_output --partial "RAN list"
+}
+
+@test "cli_vhost audit --help exits 0 with usage (#51)" {
+    run cli_vhost audit --help
+    assert_success
+    assert_output --partial "Usage: server-tools vhost audit"
+}
+
+@test "cli_database create rejects an unknown option (typo) and does not run (#51)" {
+    create_database() { echo "RAN create_database"; }
+    run cli_database create --name mydb --user u --nmae x
+    assert_failure
+    assert_output --partial "Unknown option"
+    refute_output --partial "RAN create_database"
+}
+
+@test "cli_database create gives a clear message when --name has no value, not an unbound-variable crash (#51)" {
+    create_database() { echo "RAN create_database"; }
+    run timeout 10 bash -c 'set -euo pipefail; source "'"${PROJECT_ROOT}"'/lib/cli.sh"; cli_database create --name'
+    assert_failure
+    assert_output --partial "requires a value"
+    refute_output --partial "unbound variable"
+    refute_output --partial "RAN create_database"
+}
+
+# install/uninstall --help must not start the (un)installation (issue #51, owner comment)
+@test "install --help exits 0 with usage and does not install (#51)" {
+    run bash "${PROJECT_ROOT}/bin/server-tools" install --help
+    assert_success
+    assert_output --partial "Usage: server-tools install"
+}
+
+@test "uninstall --help exits 0 with usage and does not uninstall (#51)" {
+    run bash "${PROJECT_ROOT}/bin/server-tools" uninstall --help
+    assert_success
+    assert_output --partial "Usage: server-tools uninstall"
+}
+
+@test "install rejects an unknown argument before dispatching (#51)" {
+    run bash "${PROJECT_ROOT}/bin/server-tools" install --bogus
+    assert_failure
+    assert_output --partial "Unknown option"
+    refute_output --partial "must be run as root"
+}
+
+# Every action of every command group handles --help and rejects unknown options
+_all_cli_actions() {
+    cat <<'EOF'
+cli_database create
+cli_database create-for-user
+cli_database delete
+cli_database backup
+cli_database backup-all
+cli_database restore
+cli_database import
+cli_database export
+cli_database list
+cli_database info
+cli_database grant
+cli_database grants
+cli_vhost create
+cli_vhost harden
+cli_vhost delete
+cli_vhost list
+cli_vhost php
+cli_vhost info
+cli_vhost redirect
+cli_vhost audit
+cli_ssl create
+cli_ssl delete
+cli_ssl wildcard
+cli_ssl list
+cli_ssl check
+cli_ssl renew
+cli_cron add
+cli_cron remove
+cli_cron list
+cli_logs mysql
+cli_logs audit
+cli_logs search
+cli_firewall status
+cli_firewall allow
+cli_firewall deny
+cli_fail2ban status
+cli_fail2ban banned
+cli_fail2ban unban
+cli_user create
+cli_user delete
+cli_user list
+cli_user add-key
+cli_user set-password
+cli_user info
+EOF
+}
+
+@test "every CLI action prints its usage and exits 0 for --help (#51)" {
+    local fn action
+    while read -r fn action; do
+        run "$fn" "$action" --help
+        [[ "$status" -eq 0 ]] || { echo "$fn $action --help: exit $status: $output" >&2; false; }
+        [[ "$output" == *"Usage:"* ]] || { echo "$fn $action --help: no usage: $output" >&2; false; }
+    done < <(_all_cli_actions)
+}
+
+@test "every CLI action rejects an unknown option with a usage error (#51)" {
+    local fn action
+    while read -r fn action; do
+        run "$fn" "$action" --bogus-option
+        [[ "$status" -ne 0 ]] || { echo "$fn $action --bogus-option: accepted" >&2; false; }
+        [[ "$output" == *"Unknown option"* ]] || { echo "$fn $action --bogus-option: $output" >&2; false; }
+    done < <(_all_cli_actions)
+}
+
+@test "no CLI option loop swallows unknown flags any more (#51)" {
+    run grep -nE '^\s*\*\) shift ;;' "${PROJECT_ROOT}/lib/cli.sh"
+    assert_failure
+}
+
+@test "a -h or --help that is the value of an option does not skip the root check (#51)" {
+    [[ "$EUID" -ne 0 ]] || skip "checks the non-root path"
+    local args parts
+    for args in "logs search --pattern -h" "logs search --pattern --help" "cron add --name t --schedule * --command -h" "user add-key --username x --key -h" "db info --name -h"; do
+        read -ra parts <<<"$args"
+        run bash "${PROJECT_ROOT}/bin/server-tools" "${parts[@]}"
+        assert_failure
+        assert_output --partial "must be run as root"
+    done
+}
+
+@test "an empty command word never counts as a help request (#51)" {
+    [[ "$EUID" -ne 0 ]] || skip "checks the non-root path"
+    run bash "${PROJECT_ROOT}/bin/server-tools" "" x -h
+    assert_failure
+    assert_output --partial "must be run as root"
+}
+
+@test "--help of an action needs neither root nor dependencies (#51)" {
+    [[ "$EUID" -ne 0 ]] || skip "checks the non-root path"
+    local args
+    for args in "db create" "vhost create" "ssl create" "cron list" "firewall status" "fail2ban status" "user create" "logs search" "status"; do
+        # shellcheck disable=SC2086
+        run bash "${PROJECT_ROOT}/bin/server-tools" $args --help
+        [[ "$status" -eq 0 ]] || { echo "$args --help: exit $status: $output" >&2; false; }
+        refute_output --partial "must be run as root"
+    done
+}
+
+# --- issue #49: dead settings ---
+
+@test "the dead --quiet flag is gone from the help text and the flag loop (#49)" {
+    run grep -nE -- '--quiet|ST_QUIET' "${PROJECT_ROOT}/bin/server-tools"
+    assert_failure
+}
+
+@test "--quiet is no longer swallowed as a global flag (#49)" {
+    local parse
+    parse=$(sed -n '/^args=()/,/^set -- /p' "${PROJECT_ROOT}/bin/server-tools")
+    run bash -c 'code=$1; unset ST_QUIET; set -- --quiet cron list; eval "$code"; echo "[${ST_QUIET:-unset}] $*"' _ "$parse"
+    assert_success
+    assert_output "[unset] --quiet cron list"
 }

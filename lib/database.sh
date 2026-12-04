@@ -105,7 +105,11 @@ create_db_only() {
     mysql_cmd "CREATE DATABASE \`${escaped}\` CHARACTER SET ${charset} COLLATE ${collation}"
 }
 
-# Create a MySQL user (no database, no grants)
+# Create a MySQL user (no database, no grants).
+# Plain CREATE USER, not CREATE USER IF NOT EXISTS: for an existing user the
+# IF NOT EXISTS form succeeds as a no-op and keeps the user's current password,
+# so a caller that generated a fresh password would store and print one that
+# does not work. Failing here lets the caller roll back instead.
 create_user_only() {
     local username="$1"
     local password="$2"
@@ -115,7 +119,7 @@ create_user_only() {
     escaped_user=$(mysql_escape "$username")
     escaped_pass=$(mysql_escape "$password")
 
-    mysql_cmd "CREATE USER IF NOT EXISTS '${escaped_user}'@'${host}' IDENTIFIED BY '${escaped_pass}'"
+    mysql_cmd "CREATE USER '${escaped_user}'@'${host}' IDENTIFIED BY '${escaped_pass}'"
 }
 
 # Earlier versions granted on the plain database name. For a name with "_" or
@@ -338,9 +342,28 @@ export_to_file() {
         return 1
     fi
 
+    # The default backup directory is created on first use (like dump_database
+    # does); any other missing directory is reported, never created
+    local output_dir
+    output_dir=$(dirname "$output_file")
+    if [[ ! -d "$output_dir" ]]; then
+        if [[ "$output_dir" == "${ST_DB_BACKUP_DIR%/}" ]]; then
+            # The parent is checked first: nothing is created below a directory
+            # another user can change. umask 077 leaves no window before the mode is set.
+            require_root_controlled_path "$(dirname "$output_dir")" || return 1
+            if ! (umask 077 && mkdir -p -- "$output_dir") || ! chmod 700 -- "$output_dir"; then
+                log_error "Cannot create backup directory: $output_dir"
+                return 1
+            fi
+        elif [[ ! -e "$output_dir" && ! -L "$output_dir" ]]; then
+            log_error "Output directory does not exist: $output_dir"
+            return 1
+        fi
+    fi
+
     # The dump is written as root: never into a directory another user can
     # change, never over an existing file, and never through a symlink
-    require_root_controlled_path "$(dirname "$output_file")" || return 1
+    require_root_controlled_path "$output_dir" || return 1
     if [[ -e "$output_file" || -L "$output_file" ]]; then
         log_error "Output file already exists: $output_file"
         return 1
@@ -485,8 +508,13 @@ create_database() {
 
     # Auto-generate password if empty
     if [[ -z "$password" ]]; then
-        password=$(generate_password "") # uses default length
-        log_info "Generated secure password (${ST_PASSWORD_LENGTH} chars)"
+        # The menu calls this function with errexit off, so a failed generation
+        # must be caught here: an empty password would otherwise be set
+        if ! password=$(generate_password "") || [[ -z "$password" ]]; then # default length
+            log_error "Password generation failed. Nothing was changed."
+            return 1
+        fi
+        log_info "Generated secure password (${#password} chars)"
     else
         validate_input "$password" "password" || return 1
     fi
@@ -494,16 +522,32 @@ create_database() {
     # Load credentials
     load_mysql_credentials || return 1
 
+    # Refuse an existing user: this operation creates a dedicated user and would
+    # store/print the freshly generated password, but CREATE USER cannot change
+    # the password of a user that already exists — the stored credentials would
+    # not work. Changing it with ALTER USER would silently break every other
+    # database the same account already serves, so point the caller at the
+    # command meant for an existing user instead.
+    if user_exists "$username"; then
+        log_error "User '$username' already exists. Use 'db create-for-user --name $db_name --user $username' to create a database for an existing user, or choose a different username."
+        return 1
+    fi
+
     # Execute building blocks
     log_info "Creating database '$db_name' with user '$username'..."
 
     create_db_only "$db_name" || return 1
     create_user_only "$username" "$password" || {
         # Rollback: drop the database we just created
-        drop_db_only "$db_name"
+        drop_db_only "$db_name" || log_error "Rollback failed: could not drop database '$db_name'. Remove it by hand."
         return 1
     }
-    grant_privileges "$db_name" "$username" || return 1
+    grant_privileges "$db_name" "$username" || {
+        # Rollback: drop the user and database we just created
+        drop_user_only "$username" || log_error "Rollback failed: could not drop user '$username'. Remove it by hand."
+        drop_db_only "$db_name" || log_error "Rollback failed: could not drop database '$db_name'. Remove it by hand."
+        return 1
+    }
     if ! save_credentials "$db_name" "$username" "$password"; then
         log_error "Database '$db_name' and user '$username' were created, but the credentials could not be saved and the password was not stored. Reset it with: ALTER USER '$username'@'localhost' IDENTIFIED BY '<new password>'"
         [[ -t 1 ]] && echo "  Password:    $password"

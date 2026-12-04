@@ -273,7 +273,8 @@ generate_user_info() {
     local key_file="${home}/.ssh/authorized_keys"
     if [[ -f "$key_file" ]]; then
         local key_count
-        key_count=$(grep -cE "^(sk-)?(ssh-|ecdsa-)" "$key_file" 2>/dev/null || echo "0")
+        key_count=$(grep -cE "^(sk-)?(ssh-|ecdsa-)" "$key_file" 2>/dev/null || true)
+        key_count="${key_count:-0}"
         echo "  SSH keys:    $key_count"
     else
         echo "  SSH keys:    (no authorized_keys file)"
@@ -485,6 +486,17 @@ delete_domain_user() {
         return 1
     fi
 
+    # A stored password of the deleted account would only mislead later
+    local stored_credentials
+    stored_credentials=$(user_credentials_file "$username")
+    if [[ -e "$stored_credentials" ]]; then
+        if rm -f -- "$stored_credentials"; then
+            log_info "Removed stored credentials of '$username': $stored_credentials"
+        else
+            log_warn "Could not remove stored credentials: $stored_credentials"
+        fi
+    fi
+
     audit_log "INFO" "Deleted domain user: $username (domain: $domain)"
     log_info "User '$username' deleted. Domain '$domain' restored to www-data ownership."
 }
@@ -560,10 +572,49 @@ printf "%s\n" "$1" >>"$2" && chmod 600 "$2"'
     log_info "SSH key added for '$username'"
 }
 
+# Path of the credential file of a system user. A database name can never
+# contain a dot, so this file cannot collide with a database's <name>.txt.
+user_credentials_file() {
+    printf '%s/%s.user.txt' "$ST_CREDENTIAL_DIR" "$1"
+}
+
+# Persist a generated user password to a root-only credential file so that
+# non-interactive callers (cron, ssh without a tty, redirected output) can
+# recover it. Mirrors how database credentials are stored (safe_write_file,
+# mode ST_CREDENTIAL_FILE_PERMISSIONS, default 600).
+save_user_password_credentials() {
+    local username="$1"
+    local password="$2"
+    local credentials_file="${3:-}"
+    if [[ -z "$credentials_file" ]]; then
+        credentials_file=$(user_credentials_file "$username")
+    fi
+
+    # Ensure credential directory exists with strict permissions
+    if [[ ! -d "$ST_CREDENTIAL_DIR" ]]; then
+        if ! (umask 077 && mkdir -p -- "$ST_CREDENTIAL_DIR"); then
+            log_error "Cannot create credential directory: $ST_CREDENTIAL_DIR"
+            return 1
+        fi
+    fi
+
+    local content
+    content="# Login credentials for system user: ${username}
+# Created: $(date '+%Y-%m-%d %H:%M:%S')
+# =========================================
+
+Username: ${username}
+Password: ${password}
+"
+
+    safe_write_file "$credentials_file" "$content" "$ST_CREDENTIAL_FILE_PERMISSIONS"
+}
+
 # Set or generate password for a domain user
 set_user_password() {
     local username="$1"
     local password="${2:-}"
+    local generated=false
 
     validate_input "$username" "linux_username" || return 1
 
@@ -573,8 +624,14 @@ set_user_password() {
     fi
 
     if [[ -z "$password" ]]; then
-        password=$(generate_password "")
-        log_info "Generated secure password (${ST_PASSWORD_LENGTH} chars)"
+        # The menu calls this function with errexit off, so a failed generation
+        # must be caught here: an empty password would otherwise be set
+        if ! password=$(generate_password "") || [[ -z "$password" ]]; then
+            log_error "Password generation failed. Nothing was changed."
+            return 1
+        fi
+        generated=true
+        log_info "Generated secure password (${#password} chars)"
     else
         validate_input "$password" "password" || return 1
     fi
@@ -585,13 +642,46 @@ set_user_password() {
         return 1
     fi
 
+    local credentials_file
+    credentials_file=$(user_credentials_file "$username")
+
+    # A generated password is shown only on a terminal; in non-interactive use
+    # (cron, ssh without a tty, redirected output) it would otherwise be lost.
+    # Store it in a root-only credential file BEFORE the account is changed, so
+    # a failed write never leaves an account with an unknown password. It is
+    # written next to the final file and only moved into place once chpasswd
+    # worked: a failed chpasswd must not destroy the stored password of the
+    # earlier, still valid one.
+    local pending_file="${credentials_file}.new"
+    if [[ "$generated" == true ]]; then
+        if ! save_user_password_credentials "$username" "$password" "$pending_file"; then
+            rm -f -- "$pending_file"
+            log_error "The generated password could not be saved. Nothing was changed."
+            return 1
+        fi
+    fi
+
     if ! echo "${username}:${password}" | chpasswd; then
+        rm -f -- "$pending_file"
         log_error "Failed to set password for '$username'"
         return 1
     fi
 
     audit_log "INFO" "Password set for domain user: $username"
     log_info "Password set for '$username'"
+
+    if [[ "$generated" == true ]]; then
+        if ! mv -f -- "$pending_file" "$credentials_file"; then
+            rm -f -- "$pending_file"
+            log_error "Password for '$username' was set, but the generated password could not be saved and is not recoverable. Reset it with: passwd $username"
+            return 1
+        fi
+        log_info "Credentials saved: ${credentials_file}"
+    elif [[ -e "$credentials_file" ]]; then
+        # The stored password is no longer valid
+        rm -f -- "$credentials_file"
+        log_info "Removed outdated credential file: ${credentials_file}"
+    fi
 
     # Only show password on terminal (not in pipes/scripts)
     if [[ -t 1 ]]; then

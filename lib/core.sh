@@ -81,16 +81,29 @@ check_root() {
     fi
 }
 
-# Verify all required system commands are available (MySQL excluded — see check_db_dependencies)
-# Gates on the selected webserver backend rather than hardcoding apache2ctl.
+# Verify the system commands the chosen command group needs (MySQL tools are
+# checked separately via mysql_available).
+#   webserver (default)  webserver binary, openssl, gzip, systemctl, realpath
+#   host                 openssl, gzip, systemctl, realpath (no webserver needed)
+#   database             openssl, gzip, realpath (a database-only host is fine)
+# The webserver binary follows the selected backend rather than a hardcoded apache2ctl.
 # Uses the inline default deliberately: core.sh doesn't source config.sh (config.sh
 # sources core.sh, not the other way around), so ST_WEBSERVER may not be set yet.
 check_dependencies() {
+    local scope="${1:-webserver}"
     local missing=()
+    local required=()
     local webserver_cmd="apache2ctl"
     [[ "${ST_WEBSERVER:-apache}" == "nginx" ]] && webserver_cmd="nginx"
 
-    for cmd in "$webserver_cmd" openssl gzip systemctl realpath; do
+    case "$scope" in
+        webserver) required=("$webserver_cmd" openssl gzip systemctl realpath) ;;
+        host) required=(openssl gzip systemctl realpath) ;;
+        database) required=(openssl gzip realpath) ;;
+        *) die "Unknown dependency scope: $scope" ;;
+    esac
+
+    for cmd in "${required[@]}"; do
         if ! command_exists "$cmd"; then
             missing+=("$cmd")
         fi

@@ -46,7 +46,6 @@ ST_WEBSERVER="${ST_WEBSERVER:-apache}" # apache | nginx
 ST_APACHE_SERVER_ADMIN="${ST_APACHE_SERVER_ADMIN:-webmaster@localhost}"
 ST_APACHE_SITES_AVAILABLE="${ST_APACHE_SITES_AVAILABLE:-/etc/apache2/sites-available}"
 ST_APACHE_SITES_ENABLED="${ST_APACHE_SITES_ENABLED:-/etc/apache2/sites-enabled}"
-ST_DEFAULT_DOCROOT_PATTERN="${ST_DEFAULT_DOCROOT_PATTERN:-/var/www/{domain}/html}"
 
 # Nginx
 ST_NGINX_SITES_AVAILABLE="${ST_NGINX_SITES_AVAILABLE:-/etc/nginx/sites-available}"

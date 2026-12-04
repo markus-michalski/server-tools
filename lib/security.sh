@@ -244,7 +244,17 @@ audit_log() {
 # Generate a cryptographically secure password (~6 bits/char entropy)
 generate_password() {
     local length="${1:-$ST_PASSWORD_LENGTH}"
-    openssl rand -base64 32 | tr -d "=+/" | cut -c1-"$length"
+    local pw="" chunk
+
+    # One openssl call yields at most 64 chars before filtering; keep
+    # drawing until the requested length is reached, never return less.
+    while ((${#pw} < length)); do
+        chunk=$(openssl rand -base64 48) || return 1
+        chunk=${chunk//[=+\/$'\n']/}
+        pw+=$chunk
+    done
+
+    printf '%s\n' "${pw:0:length}"
 }
 
 # --- Safe file operations ---

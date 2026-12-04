@@ -190,6 +190,35 @@ teardown() {
     assert_equal "${#pw}" "15"
 }
 
+@test "generate_password returns exactly the requested length for 12..64" {
+    local len pw
+    for len in 12 13 40 41 43 44 45 50 63 64; do
+        pw=$(generate_password "$len")
+        assert_equal "${#pw}" "$len"
+    done
+}
+
+@test "generate_password returns length 64 on repeated runs" {
+    local i pw
+    for i in $(seq 1 30); do
+        pw=$(generate_password 64)
+        assert_equal "${#pw}" "64"
+    done
+}
+
+@test "generate_password only uses base64 characters without = + /" {
+    local pw
+    pw=$(generate_password 64)
+    [[ "$pw" =~ ^[A-Za-z0-9]{64}$ ]]
+}
+
+@test "generate_password fails when openssl fails" {
+    openssl() { return 1; }
+    run generate_password 20
+    assert_failure
+    assert_output ""
+}
+
 # --- Audit logging ---
 
 @test "audit_log creates log file" {

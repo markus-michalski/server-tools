@@ -342,7 +342,8 @@ vhost_menu() {
                 if [[ -n "$domain" ]]; then
                     harden_domain_dirs "$domain" || true
                 else
-                    harden_all_domains || true
+                    # Interactive menu always does a real run (dry_run=false)
+                    harden_all_domains false || true
                 fi
                 press_enter
                 ;;
